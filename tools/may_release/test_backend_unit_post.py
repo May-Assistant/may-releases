@@ -35,7 +35,7 @@ def recorded(result="failed", failures=None, total=None, stages=None, typecheck=
     outcome = {"result": result,
                "stages": stages or dict(STAGES_PASSED, tests="failed" if result == "failed" else "passed"),
                "tests": tests if tests is not None else [3, 2 if result == "failed" else 3, 1 if result == "failed" else 0, 0],
-               "migrations": [2, 2]}
+               "migrations": [2, 2], "shard": None}
     return outcome, {"failures": entries, "total": len(entries) if total is None else total, "typecheck": errors,
                      "typecheck_total": len(errors), "tails": tails or {}}
 
@@ -84,6 +84,15 @@ class CommentTests(unittest.TestCase):
         self.assertLessEqual(len(body), tool.MAX_BODY)
         self.assertIn("more not shown", body)
 
+    def test_a_shards_comment_says_which_shard_under_its_own_marker(self):
+        outcome, failed = recorded("passed", [])
+        outcome.update(shard=2, stages=dict(STAGES_PASSED, typecheck="elsewhere", migrations="elsewhere"))
+        body = comment_body(SHA, None, outcome, failed, shard=2)
+        self.assertIn(f"### May backend checks, shard 2 of {backend_unit.SHARDS}: passed", body)
+        self.assertIn("| Typecheck (`npm run typecheck`) | runs in shard 1 |", body)
+        self.assertIn(f"<!-- may-backend-unit-pr-shard-2-of-{backend_unit.SHARDS} head={SHA} -->", body)
+        self.assertNotIn(f"<!-- may-backend-unit-pr head={SHA} -->", body)
+
     def test_an_inexact_sha_is_refused(self):
         with self.assertRaises(BackendPostError):
             comment_body("main", None, *recorded())
@@ -117,7 +126,36 @@ class PostTests(unittest.TestCase):
             raise AssertionError("unexpected call " + method + " " + path)
         return call
 
-    def post(self, call, token=TOKEN, extra=None):
+    def test_each_shard_posts_once_under_its_own_marker(self):
+        outcome, failed = recorded("passed", [])
+        outcome.update(shard=2, stages=dict(STAGES_PASSED, typecheck="elsewhere", migrations="elsewhere"))
+        self.write(outcome, failed)
+        other = {"body": f"<!-- may-backend-unit-pr-shard-1-of-{backend_unit.SHARDS} head={SHA} -->"}
+        code, out = self.post(self.api(comments=[other]), shard=2)
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "May backend checks passed; result posted to may-app #42\n")
+        posted = [payload["body"] for method, _, payload in self.calls if method == "POST"]
+        self.assertEqual(len(posted), 1)
+        self.assertIn(f"may-backend-unit-pr-shard-2-of-{backend_unit.SHARDS} head={SHA}", posted[0])
+        self.calls = []
+        mine = {"body": f"<!-- may-backend-unit-pr-shard-2-of-{backend_unit.SHARDS} head={SHA} -->"}
+        code, out = self.post(self.api(comments=[mine]), shard=2)
+        self.assertFalse([c for c in self.calls if c[0] == "POST"])
+
+    def test_a_record_from_another_shard_or_with_misplaced_stages_is_refused(self):
+        outcome, failed = recorded("passed", [])
+        cases = {"another shard": dict(shard=3), "the whole suite": dict(shard=None),
+                 "elsewhere in shard 1": dict(shard=1, stages=dict(STAGES_PASSED, typecheck="elsewhere")),
+                 "tests elsewhere": dict(shard=2, stages=dict(STAGES_PASSED, tests="elsewhere"))}
+        for case, changes in cases.items():
+            with self.subTest(case=case):
+                self.write(dict(outcome, **changes), failed)
+                shard = 1 if case == "elsewhere in shard 1" else 2
+                with self.assertRaises(BackendPostError):
+                    self.post(self.api(), shard=shard)
+                self.assertFalse([c for c in self.calls if c[0] == "POST"])
+
+    def post(self, call, token=TOKEN, extra=None, shard=None):
         environ = {"RUNNER_TEMP": str(self.root), "PATH": os.environ.get("PATH", ""), "GITHUB_RUN_ID": "9"}
         if token is not None:
             environ["MAY_APP_PR_COMMENT_TOKEN"] = token
@@ -125,7 +163,7 @@ class PostTests(unittest.TestCase):
         out = io.StringIO()
         with patch.dict(os.environ, environ, clear=True), patch("sys.stdout", out), \
                 patch.object(tool, "head_revision", lambda checkout: SHA):
-            code = tool.post(SHA, "42", call_api=call)
+            code = tool.post(SHA, "42", call_api=call, shard=shard)
         return code, out.getvalue()
 
     def posted(self):
@@ -306,8 +344,8 @@ class WorkflowTests(unittest.TestCase):
             "a raw verdict": ("{WORDS[outcome['stages'][name]]}", "{outcome['stages'][name]}", message),
             "another loop": ("    for name in STAGES:\n        lines.append(f\"| {name} | {WORDS",
                              "    for name in failed['tails']:\n        lines.append(f\"| {name} | {WORDS", message),
-            "the summary from outside write_summary": ("    write_summary(summary_lines(outcome, failed))\n",
-                                                       "    write_summary(summary_lines(outcome, failed))\n    os.environ.get(\"GITHUB_STEP_SUMMARY\")\n",
+            "the summary from outside write_summary": ("    write_summary(summary_lines(outcome, failed, shard))\n",
+                                                       "    write_summary(summary_lines(outcome, failed, shard))\n    os.environ.get(\"GITHUB_STEP_SUMMARY\")\n",
                                                        "writes a GitHub Actions file"),
         }
         for case, (old, new, problem) in cases.items():
