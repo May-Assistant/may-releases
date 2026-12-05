@@ -124,19 +124,19 @@ class Fixture(unittest.TestCase):
             raise AssertionError("unexpected value " + argv[0])
         return answer
 
-    def run_checks(self, quiet, value=None, environ=None, record=False):
+    def run_checks(self, quiet, value=None, environ=None, record=False, shard=None):
         out = io.StringIO()
         with patch.dict(os.environ, environ or self.environ, clear=True), patch("sys.stdout", out), \
                 patch.object(backend_unit, "quiet", quiet), patch.object(backend_unit, "value", value or self.value()), \
                 patch.object(backend_unit, "pinned_node_bin", lambda: self.node):
             try:
-                backend_unit.run_checks(self.sha, record)
+                backend_unit.run_checks(self.sha, record, shard)
             except BackendTestsError as error:
                 return out.getvalue(), error.args[0]
         return out.getvalue(), None
 
-    def record(self, quiet, value=None):
-        out, error = self.run_checks(quiet, value, record=True)
+    def record(self, quiet, value=None, shard=None):
+        out, error = self.run_checks(quiet, value, record=True, shard=shard)
         self.assertIsNone(error)
         private = self.root / "may-private"
         return (out, json.loads((private / backend_unit.OUTCOME).read_text()),
@@ -214,9 +214,9 @@ class RunTests(Fixture):
 
     def test_npm_test_that_does_not_finish_fails(self):
         out, error = self.run_checks(self.fake(test_timeout=True, test_output=tap(self.root, summary=False)))
-        self.assertEqual(error, "npm test did not finish within 40 minutes")
+        self.assertEqual(error, "npm test did not finish within 25 minutes")
         self.assertIn("May backend tests: did not finish in time", out)
-        self.assertEqual(backend_unit.TEST_SECONDS, 40 * 60)
+        self.assertEqual(backend_unit.TEST_SECONDS, 25 * 60)
 
     def test_a_failed_install_stops_every_later_stage(self):
         out, error = self.run_checks(self.fake(install=1))
@@ -317,6 +317,66 @@ class RunTests(Fixture):
         self.assertEqual(self.calls, [])
 
 
+class ShardTests(Fixture):
+    """backend-unit-pr.yml's matrix: each job runs one shard of the test files; typecheck and migrations in shard 1."""
+
+    def test_shard_one_runs_every_stage_and_its_shard_of_the_files(self):
+        out, error = self.run_checks(self.fake(), shard=1)
+        self.assertIsNone(error)
+        self.assertIn(["npm", "run", "typecheck"], self.tools())
+        self.assertIn(["npm", "run", "-s"], self.tools())
+        tests = [env for argv, _, env in self.calls if argv[:2] == ["npm", "test"]]
+        self.assertEqual([env.get("NODE_OPTIONS") for env in tests], [f"--test-shard=1/{backend_unit.SHARDS}"])
+        self.assertIn("May backend typecheck: passed", out)
+        self.assertEqual(out.splitlines()[-1], "Every May backend check passed")
+
+    def test_another_shard_leaves_typecheck_and_migrations_to_shard_one(self):
+        out, error = self.run_checks(self.fake(), shard=backend_unit.SHARDS)
+        self.assertIsNone(error)
+        self.assertNotIn(["npm", "run", "typecheck"], self.tools())
+        self.assertNotIn(["npm", "run", "-s"], self.tools())
+        self.assertFalse([argv for argv, _, _ in self.calls if "-qc" in argv and argv[-1] in backend_unit.OWNER_SQL])
+        tests = [env for argv, _, env in self.calls if argv[:2] == ["npm", "test"]]
+        self.assertEqual([env.get("NODE_OPTIONS") for env in tests],
+                         [f"--test-shard={backend_unit.SHARDS}/{backend_unit.SHARDS}"])
+        self.assertIn("May backend typecheck: runs in shard 1", out)
+        self.assertIn("May backend migrations: runs in shard 1", out)
+        self.assertEqual(out.splitlines()[-1], "Every May backend check passed")
+
+    def test_a_shard_still_fails_on_its_own_failing_test_or_install(self):
+        out, error = self.run_checks(self.fake(test_status=1, test_output=tap(self.root, passed=1, failed=1)), shard=2)
+        self.assertEqual(error, "At least one May backend check did not pass")
+        self.calls = []
+        out, error = self.run_checks(self.fake(install=1), shard=2)
+        self.assertEqual(error, "At least one May backend check did not pass")
+        self.assertIn("May backend typecheck: did not run (an earlier stage stopped it)", out)
+
+    def test_the_whole_suite_without_a_shard_sets_no_node_options(self):
+        self.run_checks(self.fake())
+        self.assertFalse([env for argv, _, env in self.calls if "NODE_OPTIONS" in env])
+
+    def test_a_shard_outside_the_matrix_runs_nothing(self):
+        for shard in (0, backend_unit.SHARDS + 1, "2", True):
+            with self.subTest(shard=shard):
+                self.calls = []
+                _, error = self.run_checks(self.fake(), shard=shard)
+                self.assertEqual(error, "--shard is not a shard number of backend-unit-pr.yml's matrix; nothing ran")
+                self.assertEqual(self.calls, [])
+        for raw in ("0", "01", "x", "", str(backend_unit.SHARDS + 1), "1/4"):
+            with self.subTest(raw=raw), self.assertRaises(BackendTestsError):
+                backend_unit.shard_number(raw)
+        self.assertEqual([backend_unit.shard_number(str(n)) for n in range(1, backend_unit.SHARDS + 1)],
+                         list(range(1, backend_unit.SHARDS + 1)))
+
+    def test_a_shard_records_itself_and_the_stages_it_left_to_shard_one(self):
+        _, outcome, _ = self.record(self.fake(), shard=3)
+        self.assertEqual(outcome["shard"], 3)
+        self.assertEqual(outcome["result"], "passed")
+        self.assertEqual(outcome["migrations"], None)
+        self.assertEqual({k: v for k, v in outcome["stages"].items() if v == "elsewhere"},
+                         {"typecheck": "elsewhere", "migrations": "elsewhere"})
+
+
 class RecordTests(Fixture):
     def test_failing_tests_are_recorded_privately_and_do_not_fail_the_step(self):
         out, outcome, failed = self.record(self.fake(test_status=1, test_output=tap(self.root, passed=1, failed=2)))
@@ -325,7 +385,7 @@ class RecordTests(Fixture):
         for private in (PRIVATE, MESSAGE, str(self.root)):
             self.assertNotIn(private, out)
         self.assertEqual(outcome, {"result": "failed", "tests": [3, 1, 2, 0], "migrations": [2, 2], "stages": {
-            "toolchain": "passed", "install": "passed", "typecheck": "passed", "migrations": "passed", "tests": "failed"}})
+            "toolchain": "passed", "install": "passed", "typecheck": "passed", "migrations": "passed", "tests": "failed"}, "shard": None})
         self.assertEqual(failed["total"], 2, "the file and suite that failed only through their tests are left out")
         self.assertEqual(failed["failures"][0], {
             "test": PRIVATE + " 0", "message": MESSAGE + " at backend/src/x.ts", "at": "backend/test/private.test.ts:12:3"})
@@ -498,7 +558,7 @@ class WorkflowTests(unittest.TestCase):
             "GH_TOKEN on the checks": (checks_step, checks_step + "          GH_TOKEN: ${{ github.token }}\n", secret),
             "a read key on the Node install": (node_step, node_step + "        env:\n          MAY_DS_READ_KEY: ${{ secrets.MAY_DS_READ_KEY }}\n", secret),
             "a comment token in the fetch": (fetch_env, fetch_env + "          MAY_APP_PR_COMMENT_TOKEN: ${{ secrets.MAY_APP_PR_COMMENT_TOKEN }}\n", secret),
-            "a job-level env": ("    timeout-minutes: 50\n", "    timeout-minutes: 50\n    env:\n      CI: '1'\n", secret),
+            "a job-level env": ("    timeout-minutes: 45\n", "    timeout-minutes: 45\n    env:\n      CI: '1'\n", secret),
             "a secret in the service": ("          POSTGRES_HOST_AUTH_METHOD: trust\n",
                                         "          POSTGRES_HOST_AUTH_METHOD: trust\n          POSTGRES_PASSWORD: ${{ secrets.MAY_APP_READ_KEY }}\n", service),
             "a Postgres tag without its digest": ("postgres:16.15@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d",
@@ -517,8 +577,28 @@ class WorkflowTests(unittest.TestCase):
                                 "      - name: Show\n        run: cat \"$RUNNER_TEMP/may-private/backend-tests.log\"\n"
                                 "      - name: Remove private source", runs),
             "the check without --check-pull": ('--pr-number "$MAY_PR_NUMBER" --check-pull\n', '--pr-number "$MAY_PR_NUMBER"\n', runs),
-            "the checks failing the step": ("backend_unit.py --source-sha \"$MAY_SOURCE_SHA\" --record-outcome\n",
-                                            "backend_unit.py --source-sha \"$MAY_SOURCE_SHA\"\n", runs),
+            "the checks failing the step": ("--shard \"$MAY_SHARD\" --record-outcome\n", "--shard \"$MAY_SHARD\"\n", runs),
+            "the checks running every file in every shard": ('backend_unit.py --source-sha "$MAY_SOURCE_SHA" --shard "$MAY_SHARD"',
+                                                             'backend_unit.py --source-sha "$MAY_SOURCE_SHA"', runs),
+            "a shard left out": ("        shard: [1, 2, 3, 4]\n", "        shard: [1, 2, 3]\n", name + "backend is not split"),
+            "a shard run twice": ("        shard: [1, 2, 3, 4]\n", "        shard: [1, 2, 3, 4, 4]\n", name + "backend is not split"),
+            "shards stopped by another's failure": ("      fail-fast: false\n", "      fail-fast: true\n",
+                                                    name + "backend is not split"),
+            "the shard given to the fetch": ('          MAY_DS_READ_KEY: ${{ secrets.MAY_DS_READ_KEY }}\n',
+                                             '          MAY_DS_READ_KEY: ${{ secrets.MAY_DS_READ_KEY }}\n'
+                                             '          MAY_SHARD: ${{ matrix.shard }}\n', name + "backend is not split"),
+            "a result that always passes": ('run: test "$MAY_BACKEND_RESULT" = success\n',
+                                            'run: test "$MAY_BACKEND_RESULT" = success || true\n',
+                                            name + "the result job is not exactly"),
+            "a result that does not run after a failed shard": ("    needs: [admission, backend]\n    if: always()\n",
+                                                               "    needs: [admission, backend]\n",
+                                                               name + "the result job is not exactly"),
+            "a result that does not wait for the shards": ("    needs: [admission, backend]\n", "    needs: [admission]\n",
+                                                          name + "the result job is not exactly"),
+            "a result holding a secret": ("          MAY_BACKEND_RESULT: ${{ needs.backend.result }}\n",
+                                          "          MAY_BACKEND_RESULT: ${{ needs.backend.result }}\n"
+                                          "          MAY_APP_READ_KEY: ${{ secrets.MAY_APP_READ_KEY }}\n",
+                                          name + "the result job is not exactly"),
             "an input interpolated into shell": ('backend_unit.py --source-sha "$MAY_SOURCE_SHA"',
                                                  "backend_unit.py --source-sha '${{ inputs.source_sha }}'", runs),
             "checks that may fail quietly": ("      - name: Run the backend checks without any credential, printing only pass or fail and counts\n",
@@ -533,7 +613,7 @@ class WorkflowTests(unittest.TestCase):
                                  name + "permissions are not exactly read-only"),
             "the Android lane's concurrency group": ("  group: may-backend-unit-pr\n", "  group: may-android-unit-pr\n",
                                                      name + "does not run one at a time in its own concurrency group"),
-            "a longer timeout": ("    timeout-minutes: 50\n", "    timeout-minutes: 360\n", name + "sets a shell, defaults"),
+            "a longer timeout": ("    timeout-minutes: 45\n", "    timeout-minutes: 360\n", name + "sets a shell, defaults"),
             "a macOS runner": ("  backend:\n    needs: admission\n    runs-on: ubuntu-24.04\n",
                                "  backend:\n    needs: admission\n    runs-on: macos-15\n", shape),
             "no log guard": ("      - name: Check the database log holds no statement text, never printing it\n        if: always()\n",
@@ -571,6 +651,7 @@ class WorkflowTests(unittest.TestCase):
         done = 'print("Every May backend check passed")'
         cases = {
             "a printed log": (done, done + "\n    print(log_text(Path('x')))", "prints something other than a fixed line"),
+            "shards the matrix does not run": ("SHARDS = 4\n", "SHARDS = 3\n", "SHARDS is not 4"),
             "printed counts dict": (done, 'print(f"counts {counts}")', "prints something other than a fixed line"),
             "npm writing to this log": ("stdout=output, stderr=subprocess.STDOUT,\n                                    stdin",
                                         "stdin", "runs a subprocess that may inherit this log"),

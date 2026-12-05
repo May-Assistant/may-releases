@@ -1920,16 +1920,34 @@ def android_unit_print_problems(root):
 # install scripts, typecheck, migrations and tests) or the cleanup. It is pinned whole: dispatch with exactly pr_number
 # and source_sha, read-only, Linux runners, backend-ci.yml's Postgres service exactly (BACKEND_SERVICES: 16.15 by digest,
 # trust auth on the runner's loopback, no secret), the pinned Node installed without carrying a value to later steps
-# (backend_unit.py finds it by path), nothing run but its eight commands, a 30-minute job timeout (the suite outgrew
-# backend-ci.yml's 20), the service's log silenced before any pull request code and checked for statement text at the
+# (backend_unit.py finds it by path), nothing run but its eight commands and the result's one test, the backend job split into BACKEND_SHARDS
+# matrix shards (each with --shard, backend_unit.SHARDS the same number) with a 45-minute job timeout (the whole suite
+# outgrew a 50-minute job by 4 Dec), a result job that fails unless every shard passed, the service's log silenced before any pull request code and checked for statement text at the
 # end (GitHub prints it at teardown), and no artifact (backend-ci.yml's log upload is dropped: this repository's artifacts are public), step summary or carried
 # value. backend_unit.py prints only fixed lines, a stage's name and verdict from its own words, and integer test counts;
 # backend_unit_post.py only fixed lines, the pull request number and two counts (backend_unit_print_problems).
 BACKEND = "backend-unit-pr.yml"
 BACKEND_NODE = "python3 -I -S -B tools/may_release/toolchain.py node"
-BACKEND_RUN = 'python3 -I -S -B tools/may_release/backend_unit.py --source-sha "$MAY_SOURCE_SHA" --record-outcome'
+BACKEND_RUN = ('python3 -I -S -B tools/may_release/backend_unit.py --source-sha "$MAY_SOURCE_SHA" --shard "$MAY_SHARD" '
+               '--record-outcome')
 BACKEND_POST = ('python3 -I -S -B tools/may_release/backend_unit_post.py --source-sha "$MAY_SOURCE_SHA" '
-                '--pr-number "$MAY_PR_NUMBER"')
+                '--pr-number "$MAY_PR_NUMBER" --shard "$MAY_SHARD"')
+BACKEND_RESULT = 'test "$MAY_BACKEND_RESULT" = success'
+# backend_unit.SHARDS, which static_check also pins (backend_unit_print_problems): the matrix runs shards 1..SHARDS.
+BACKEND_SHARDS = 4
+BACKEND_MATRIX = ("    strategy:\n      fail-fast: false\n      matrix:\n        shard: [" +
+                  ", ".join(str(n) for n in range(1, BACKEND_SHARDS + 1)) + "]\n")
+BACKEND_SHARD_ENV = ("MAY_SHARD", "${{ matrix.shard }}")
+BACKEND_RESULT_ENV = ("MAY_BACKEND_RESULT", "${{ needs.backend.result }}")
+BACKEND_RESULT_JOB = (
+    "    needs: [admission, backend]\n"
+    "    if: always()\n"
+    "    runs-on: ubuntu-24.04\n" + JOB_PERMISSIONS +
+    "    steps:\n"
+    "      - name: Require every backend shard to have passed\n"
+    "        env:\n"
+    "          MAY_BACKEND_RESULT: ${{ needs.backend.result }}\n"
+    "        run: " + BACKEND_RESULT + "\n")
 BACKEND_LOG_GUARD = 'python3 -I -S -B tools/may_release/backend_unit.py --check-service-log "$MAY_PG_CONTAINER"'
 BACKEND_CLEANUP = ('rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-design-system" "$RUNNER_TEMP/may-private" '
                    '"$RUNNER_TEMP/may-npm" "$RUNNER_TEMP/may-tools"')
@@ -1942,7 +1960,8 @@ BACKEND_STEP_NAMES = ["Install the pinned, checksum-verified Node",
                       "Post the backend failures on the may-app pull request, never in this log",
                       "Check the database log holds no statement text, never printing it",
                       "Remove private source, logs, dependencies and the pinned Node"]
-BACKEND_ENV = UNIT_INPUTS | {("GH_TOKEN", "${{ github.token }}"), ("MAY_PG_CONTAINER", "${{ job.services.postgres.id }}")} | \
+BACKEND_ENV = UNIT_INPUTS | {("GH_TOKEN", "${{ github.token }}"), ("MAY_PG_CONTAINER", "${{ job.services.postgres.id }}"),
+                             BACKEND_SHARD_ENV, BACKEND_RESULT_ENV} | \
     {(name, "${{ secrets." + name + " }}") for name in UNIT_SECRETS}
 BACKEND_RUN_NAME = "\nrun-name: 'May backend checks for may-app #${{ inputs.pr_number }} at ${{ inputs.source_sha }}'\non:\n"
 # backend-ci.yml's service container, exactly: Postgres 16.15 by digest, superuser may_admin with trust auth (nothing
@@ -1972,10 +1991,20 @@ def backend_unit_workflow_problems(text):
             text.count("image:") != 1 or text.count("options:") != 1 or text.count("ports:") != 1:
         found.append(name + "the Postgres service is not exactly backend-ci.yml's 16.15, pinned by digest")
     text = text.replace(BACKEND_SERVICES, "", 1)
+    # The result job, exactly: needs every shard, always runs, no checkout, secret or source; checked and set aside.
+    result = "".join(line for line in job_text(text, "result").splitlines(True) if not line.lstrip().startswith("#"))
+    if result != BACKEND_RESULT_JOB or text.count("    if: always()\n") - text.count("        if: always()\n") != 1:
+        found.append(name + "the result job is not exactly the check that every backend shard passed")
+    text = text.replace(BACKEND_RESULT_JOB, "    runs-on: ubuntu-24.04\n" + JOB_PERMISSIONS, 1)
+    if job_text(text, "backend").count(BACKEND_MATRIX) != 1 or text.count("strategy:") != 1 or \
+            text.count("matrix") != 3 or text.count("${{ matrix.shard }}") != 2:
+        found.append(name + f"backend is not split into exactly shards 1..{BACKEND_SHARDS}, each given to the checks "
+                     "and the post alone")
+    text = text.replace(BACKEND_MATRIX, "", 1)
     if "upload-artifact" in text or "GITHUB_STEP_SUMMARY" in text or "GITHUB_OUTPUT" in text or "GITHUB_ENV" in text or \
             "GITHUB_PATH" in text or "--export" in text or "--platform ios" in text or "toolchain.py jdk" in text or \
-            [job_text(text, job).count("    runs-on: ubuntu-24.04\n") for job in ("admission", "backend")] != [1, 1] or \
-            text.count("runs-on:") != 2:
+            [job_text(text, job).count("    runs-on: ubuntu-24.04\n") for job in ("admission", "backend", "result")] != \
+            [1, 1, 1] or text.count("runs-on:") != 3:
         found.append(name + "is not the Linux backend run with no artifact, step summary or carried value")
     if re.findall(r"(?m)^([\w-]+):", text) != ["name", "run-name", "on", "permissions", "concurrency", "jobs"]:
         found.append(name + "top-level keys are not exactly name, run-name, on, permissions, concurrency, jobs")
@@ -1989,15 +2018,15 @@ def backend_unit_workflow_problems(text):
     if "\nconcurrency:\n  group: may-backend-unit-pr\n" not in text:
         found.append(name + "does not run one at a time in its own concurrency group")
     if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r":\s*write\b", text) or \
-            [job_text(text, job).count(JOB_PERMISSIONS) for job in ("admission", "backend")] != [1, 1] or \
-            text.count("permissions:") != 3:
+            [job_text(text, job).count(JOB_PERMISSIONS) for job in ("admission", "backend", "result")] != [1, 1, 1] or \
+            text.count("permissions:") != 4:
         found.append(name + "permissions are not exactly read-only (contents, and actions in each job)")
-    if re.findall(r"(?m)^  ([\w-]+):", text.partition("\njobs:\n")[2]) != ["admission", "backend"]:
-        found.append(name + "jobs are not exactly admission and backend")
+    if re.findall(r"(?m)^  ([\w-]+):", text.partition("\njobs:\n")[2]) != ["admission", "backend", "result"]:
+        found.append(name + "jobs are not exactly admission, backend and result")
     runs = [re.sub(r"\s+", " ", r).strip() for r in re.findall(r"(?m)^\s+(?:-\s+)?run:[ \t]*(.*)$", text)]
     if runs != BACKEND_RUNS or re.search(r"(?m)^\s+(?:-\s+)?run: *[|>]", text):
         found.append(name + "runs something other than the gate, the Node install, the check, the fetch, the backend "
-                     "checks, the post, the database log guard and the cleanup")
+                     "checks, the post, the database log guard, the cleanup and the shards' result")
     steps = {job: job_steps(text, job)[1] for job in ("admission", "backend")}
     leading = {job: [chunk.split(":", 1)[0] for _, chunk in found_steps] for job, found_steps in steps.items()}
     names = [step for step, _ in steps["backend"]]
@@ -2009,8 +2038,8 @@ def backend_unit_workflow_problems(text):
         found.append(name + "backend's steps are not exactly the Node install, check, fetch, checks, post, an "
                      "always-run database log guard and an always-run cleanup")
     if re.search(r"(?m)^\s*(defaults|shell|if|continue-on-error):", text.replace("        if: always()\n", "", 2)) or \
-            text.count("timeout-minutes:") != 1 or "    timeout-minutes: 50\n" not in job_text(text, "backend"):
-        found.append(name + "sets a shell, defaults, a condition or a timeout other than backend's 50 minutes")
+            text.count("timeout-minutes:") != 1 or "    timeout-minutes: 45\n" not in job_text(text, "backend"):
+        found.append(name + "sets a shell, defaults, a condition or a timeout other than backend's 45 minutes")
     job = job_text(text, "backend")
     if "    environment: ${{ needs.admission.outputs.environment }}\n" not in job or \
             "    needs: admission\n" not in job or re.search(r"(?m)^    environment:", job_text(text, "admission")):
@@ -2025,8 +2054,9 @@ def backend_unit_workflow_problems(text):
             secrets_in(post) != {PR_COMMENT_SECRET} or \
             secrets_in(node + checks + guard + clean) or "GH_TOKEN" in fetch + checks + post + guard or \
             "env:" in node + clean or env_entries(guard) != [("MAY_PG_CONTAINER", "${{ job.services.postgres.id }}")] or \
-            env_entries(checks) != [("MAY_SOURCE_SHA", "${{ inputs.source_sha }}")] or \
-            sorted(env_entries(post)) != sorted(UNIT_INPUTS | {(PR_COMMENT_SECRET, "${{ secrets." + PR_COMMENT_SECRET + " }}")}) or \
+            env_entries(checks) != [("MAY_SOURCE_SHA", "${{ inputs.source_sha }}"), BACKEND_SHARD_ENV] or \
+            sorted(env_entries(post)) != sorted(UNIT_INPUTS | {(PR_COMMENT_SECRET, "${{ secrets." + PR_COMMENT_SECRET + " }}"),
+                                                               BACKEND_SHARD_ENV}) or \
             any(e not in BACKEND_ENV for e in env_entries(text)) or re.search(r"(?m)^(    )?env:", text):
         found.append(name + "a secret or env entry other than the check's PR token, the fetch's two source-read keys, "
                      "the post's comment token and the dispatch's inputs")
@@ -2044,7 +2074,8 @@ BACKEND_POST_EXIT_CLASSES = {"GateDenial", "BackendPostError", "CompilePrError",
 # The post's step summary (backend_unit_post.summary_lines): fixed words, the stage's own name and verdict word (WORDS,
 # from a recorded verdict read_record checked), and integer counts only.
 BACKEND_SUMMARY_VALUES = {"verdict", "name", "WORDS[outcome['stages'][name]]", "int(counts[0])", "int(counts[1])",
-                          "int(counts[2])", "int(counts[3])", "int(failed['total'])", "int(failed['typecheck_total'])"}
+                          "int(counts[2])", "int(counts[3])", "int(failed['total'])", "int(failed['typecheck_total'])",
+                          "int(shard)", "int(SHARDS)"}
 
 
 # dsym_upload.py prints only fixed lines, the number of dSYM bundles and the CLI's integer exit status, and never
@@ -2067,6 +2098,8 @@ def backend_unit_print_problems(root):
     found = quiet_tool_problems(root, BACKEND_TOOL, BACKEND_PRINT_VALUES, BACKEND_EXIT_CLASSES) + \
         quiet_tool_problems(root, BACKEND_POST_TOOL, BACKEND_POST_PRINT_VALUES, BACKEND_POST_EXIT_CLASSES,
                             {"GITHUB_STEP_SUMMARY": "write_summary"})
+    if assigned_literal(root / "tools/may_release" / BACKEND_TOOL, "SHARDS") != BACKEND_SHARDS:
+        found.append(BACKEND_TOOL + f": SHARDS is not {BACKEND_SHARDS}, the shards backend-unit-pr.yml's matrix runs")
     tree = ast.parse((root / "tools/may_release" / BACKEND_POST_TOOL).read_text())
     lines, writer = function_source(tree, "summary_lines"), function_source(tree, "write_summary")
     values = [ast.unparse(v.value) for n in ast.walk(lines) for v in getattr(n, "values", [])

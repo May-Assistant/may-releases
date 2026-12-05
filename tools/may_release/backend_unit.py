@@ -12,9 +12,15 @@ against the job's Postgres 16.15 service container (pinned by digest in backend-
   every backend/migrations/NNN_name.sql to be applied exactly once (schema_migrations), the first run to say
   `applied <n> migration(s)` and the second to end with `schema up to date`;
 - tests: `npm test` (node --test, which bounds each file itself) with the job's Postgres as MAY_TEST_ADMIN_URL,
-  stopped after 40 minutes (the suite outgrew backend-ci.yml's 15 by 25 Oct).
+  stopped after TEST_SECONDS.
 An install that fails stops the stages after it; a failed typecheck or migration run still runs the stages after it,
 so one red stage does not hide another (as Gradle's --continue in android_unit.py).
+
+With --shard K (backend-unit-pr.yml's matrix runs K = 1..SHARDS, one job each, side by side), the tests stage runs
+only shard K of SHARDS of the test files, by node --test's own --test-shard (set through NODE_OPTIONS, since npm test
+names its files itself): node sorts the files and gives each file to exactly one shard, so across the SHARDS jobs every
+test file runs once. The typecheck and the migrations, which do not depend on the shard, run in shard 1 alone; the
+other shards record them as "elsewhere". The whole suite in one job outgrew a 50-minute job by 4 Dec.
 
 This repository is public, so nothing the backend, its dependencies or its tests print reaches this log: every tool
 writes to a private log on the runner. Public output is one fixed line per stage (its name from STAGES and a fixed
@@ -63,9 +69,11 @@ INSTALL_SECONDS = 10 * 60
 TYPECHECK_SECONDS = 10 * 60
 MIGRATE_SECONDS = 5 * 60
 # Run 9 (40239424875) stopped at 15 minutes with no summary; the suite (2,562 tests on 24 Oct, its whole stage list in
-# 14:41) now needs about 17-18. By 27 Nov it took 17-25 minutes run to run (25:00 passed, 25:25 timed out), so the
-# budget is 40 minutes, inside the job's 50 and the one-hour app token.
-TEST_SECONDS = 40 * 60
+# 14:41) now needs about 17-18. By 27 Nov it took 17-25 minutes run to run (25:00 passed, 25:25 timed out), and by
+# 4 Dec (3,869 tests) some heads ran past the 40-minute budget and the 50-minute job. So the files are split into
+# SHARDS shards, one job each (backend-unit-pr.yml's matrix), and each shard has 25 minutes, inside its 45-minute job.
+SHARDS = 4
+TEST_SECONDS = 25 * 60
 # The service container's own log goes into this public job log at teardown (docker logs --details), and Postgres
 # logs each failing statement's text with it: runs 1-9 published may-app's SQL that way. Before anything else, the
 # cluster logs nothing but a panic. ALTER SYSTEM runs outside a transaction, so each is its own psql call.
@@ -91,7 +99,9 @@ MAX_NAME, MAX_MESSAGE = 200, 240
 TAIL_LINES = 40
 # A private log is read for the summary and the detail up to this size (its end, where the summary is).
 MAX_LOG_BYTES = 16 * 1024 * 1024
-VERDICTS = ("passed", "failed", "timeout", "not run")
+# "elsewhere": a stage that runs in shard 1 alone (typecheck, migrations), in the record of another shard.
+VERDICTS = ("passed", "failed", "timeout", "not run", "elsewhere")
+SHARD_ONCE = ("typecheck", "migrations")
 
 
 class BackendTestsError(ValueError):
@@ -300,8 +310,19 @@ def silence(env, log):
             raise BackendTestsError("The Postgres service's log could not be silenced; nothing ran")
 
 
-def run_checks(source_sha, record=False):
+def shard_number(raw):
+    """K of --shard K, an integer 1..SHARDS; refuses anything else."""
+    if not isinstance(raw, str) or not re.fullmatch(r"[1-9][0-9]?", raw) or not 1 <= int(raw) <= SHARDS:
+        raise BackendTestsError("--shard is not a shard number of backend-unit-pr.yml's matrix; nothing ran")
+    return int(raw)
+
+
+def run_checks(source_sha, record=False, shard=None):
+    """shard None runs every stage and the whole suite; 1..SHARDS runs that shard of the test files, and the typecheck
+    and migrations in shard 1 alone."""
     require_step_secrets(())
+    if shard is not None and (type(shard) is not int or not 1 <= shard <= SHARDS):
+        raise BackendTestsError("--shard is not a shard number of backend-unit-pr.yml's matrix; nothing ran")
     root = runner_root()
     source, private = prepared(root, source_sha)
     backend = source / "backend"
@@ -324,11 +345,16 @@ def run_checks(source_sha, record=False):
                    timeout=INSTALL_SECONDS)
     stages["install"] = "timeout" if status is None else "failed" if status else "passed"
     if stages["install"] == "passed":
-        status = quiet(["npm", "run", "typecheck"], logs["typecheck"], cwd=backend, env=env, timeout=TYPECHECK_SECONDS)
-        stages["typecheck"] = "timeout" if status is None else "failed" if status else "passed"
-        stages["migrations"], applied, files = migrate(backend, logs["migrations"], env)
-        migrations = [applied, files] if applied is not None and files is not None else None
-        status = quiet(["npm", "test"], logs["tests"], cwd=backend, env=env, timeout=TEST_SECONDS)
+        if shard in (None, 1):
+            status = quiet(["npm", "run", "typecheck"], logs["typecheck"], cwd=backend, env=env,
+                           timeout=TYPECHECK_SECONDS)
+            stages["typecheck"] = "timeout" if status is None else "failed" if status else "passed"
+            stages["migrations"], applied, files = migrate(backend, logs["migrations"], env)
+            migrations = [applied, files] if applied is not None and files is not None else None
+        else:
+            stages.update(dict.fromkeys(SHARD_ONCE, "elsewhere"))
+        tests_env = env if shard is None else dict(env, NODE_OPTIONS=f"--test-shard={shard}/{SHARDS}")
+        status = quiet(["npm", "test"], logs["tests"], cwd=backend, env=tests_env, timeout=TEST_SECONDS)
         counts = test_counts(log_text(logs["tests"]))
         stages["tests"] = "timeout" if status is None else \
             "passed" if not status and counts and counts[0] and not counts[2] else "failed"
@@ -340,11 +366,11 @@ def run_checks(source_sha, record=False):
         passed = True
     except BackendTestsError:
         passed = False
-    record_outcome(private, source, logs, stages, counts, migrations, passed)
+    record_outcome(private, source, logs, stages, counts, migrations, passed, shard)
     print("May backend checks finished; any failures stay in this runner's private files for the next step")
 
 
-def record_outcome(private, source, logs, stages, counts, migrations, passed):
+def record_outcome(private, source, logs, stages, counts, migrations, passed, shard=None):
     roots = [str(source), str(source.resolve())]
     failures, total = failing_tests(log_text(logs["tests"]), roots)
     errors, error_total = type_errors(log_text(logs["typecheck"]), roots)
@@ -357,7 +383,7 @@ def record_outcome(private, source, logs, stages, counts, migrations, passed):
                                                 "typecheck_total": error_total, "tails": tails}))
     (private / OUTCOME).write_text(json.dumps({
         "result": "passed" if passed else "failed", "stages": stages,
-        "tests": list(counts) if counts is not None else None, "migrations": migrations}))
+        "tests": list(counts) if counts is not None else None, "migrations": migrations, "shard": shard}))
 
 
 def report(stages, counts):
@@ -368,6 +394,8 @@ def report(stages, counts):
             print(f"May backend {name}: did not finish in time")
         elif verdict == "not run":
             print(f"May backend {name}: did not run (an earlier stage stopped it)")
+        elif verdict == "elsewhere":
+            print(f"May backend {name}: runs in shard 1")
         else:
             print(f"May backend {name}: {verdict}")
     if counts is None:
@@ -376,8 +404,8 @@ def report(stages, counts):
         tests, passed, failed, skipped = (int(n) for n in counts)
         print(f"May backend tests: {int(tests)} tests, {int(passed)} passed, {int(failed)} failed, {int(skipped)} skipped")
     if stages["tests"] == "timeout":
-        raise BackendTestsError("npm test did not finish within 40 minutes")
-    if any(stages[name] != "passed" for name in STAGES):
+        raise BackendTestsError("npm test did not finish within 25 minutes")
+    if any(stages[name] != "passed" and not (name in SHARD_ONCE and stages[name] == "elsewhere") for name in STAGES):
         raise BackendTestsError("At least one May backend check did not pass")
     print("Every May backend check passed")
 
@@ -410,13 +438,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-sha")
     parser.add_argument("--record-outcome", action="store_true")
+    parser.add_argument("--shard", metavar="K")
     parser.add_argument("--check-service-log", metavar="CONTAINER")
     args = parser.parse_args()
     try:
         if args.check_service_log is not None:
             check_service_log(args.check_service_log)
         elif args.source_sha:
-            run_checks(args.source_sha, args.record_outcome)
+            run_checks(args.source_sha, args.record_outcome,
+                       None if args.shard is None else shard_number(args.shard))
         else:
             raise BackendTestsError("--source-sha or --check-service-log is required")
     except (BackendTestsError, StoreError) as error:

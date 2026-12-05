@@ -23,7 +23,8 @@ import sys
 # Run as `python3 -I -S -B`: the script folder is not on sys.path, so append it after the standard library.
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
-from backend_unit import FAILURES, MAX_FAILURES, MAX_MESSAGE, MAX_NAME, OUTCOME, STAGES, TAIL_LINES, VERDICTS
+from backend_unit import (FAILURES, MAX_FAILURES, MAX_MESSAGE, MAX_NAME, OUTCOME, SHARD_ONCE, SHARDS, STAGES, TAIL_LINES,
+                          VERDICTS, BackendTestsError, shard_number)
 from compile_pr_errors import CompilePrError, github
 from ds_compile import DsCompileError, MAX_BODY, SHA, fence_for, post_once, run_url
 from gate import APP_REPO, GateDenial, pull_number, validate_pull_request
@@ -34,11 +35,14 @@ from store import StoreError, require_step_secrets
 COMMENT_TOKEN = "MAY_APP_PR_COMMENT_TOKEN"
 SOURCE, PRIVATE = "may-source", "may-private"
 MARKER = "may-backend-unit-pr"
+# Each shard of backend-unit-pr.yml's matrix posts its own comment, once per head, under its own marker.
+SHARD_MARKER = "may-backend-unit-pr-shard-{shard}-of-{shards}"
 LABELS = {"toolchain": "Toolchain (Node 22.22.0, Postgres 16.15)", "install": "Install (`npm ci`)",
           "typecheck": "Typecheck (`npm run typecheck`)", "migrations": "Migrations from scratch, twice",
           "tests": "Test suite (`npm test`)"}
 # Each recorded verdict, in words: the only stage values formatted into the public step summary.
-WORDS = {"passed": "passed", "failed": "failed", "timeout": "did not finish in time", "not run": "did not run"}
+WORDS = {"passed": "passed", "failed": "failed", "timeout": "did not finish in time", "not run": "did not run",
+         "elsewhere": "runs in shard 1"}
 TAILED = ("install", "typecheck", "migrations", "tests")
 
 
@@ -50,8 +54,9 @@ def text_or_none(value, limit):
     return value is None or (isinstance(value, str) and len(value) <= limit and "\n" not in value)
 
 
-def read_record(private):
-    """(outcome, failures) from backend_unit.py's private files, each checked for its shape; refuses otherwise."""
+def read_record(private, shard=None):
+    """(outcome, failures) from backend_unit.py's private files, each checked for its shape and recorded for this
+    shard (None: the whole suite); refuses otherwise."""
     try:
         outcome = json.loads((private / OUTCOME).read_text())
         failed = json.loads((private / FAILURES).read_text())
@@ -64,7 +69,9 @@ def read_record(private):
             not isinstance(stages, dict) or set(stages) != set(STAGES) or any(v not in VERDICTS for v in stages.values()) or \
             not (tests is None or (isinstance(tests, list) and len(tests) == 4 and all(count(n) for n in tests))) or \
             not (migrations is None or (isinstance(migrations, list) and len(migrations) == 2 and
-                                        all(count(n) for n in migrations))):
+                                        all(count(n) for n in migrations))) or \
+            outcome.get("shard") != shard or \
+            any(v == "elsewhere" and (shard in (None, 1) or k not in SHARD_ONCE) for k, v in stages.items()):
         raise BackendPostError("The backend outcome is malformed; nothing was posted")
     if not isinstance(failed, dict):
         raise BackendPostError("The backend failure record is malformed; nothing was posted")
@@ -87,12 +94,24 @@ def read_record(private):
     return outcome, failed
 
 
-def summary_lines(outcome, failed):
+def heading(outcome, shard):
+    """The comment's first line: the verdict, and which shard of SHARDS this is."""
+    verdict = "passed" if outcome["result"] == "passed" else "failed"
+    if shard is None:
+        return f"### May backend checks: {verdict}"
+    return f"### May backend checks, shard {int(shard)} of {int(SHARDS)}: {verdict}"
+
+
+def summary_lines(outcome, failed, shard=None):
     """This run's step summary: each stage's verdict, the test counts and how many failures were found, numbers and
     fixed words only (this repository is public; static_check.py pins every value formatted here). Written whether or
     not a comment is posted, so the result is readable here while MAY_APP_PR_COMMENT_TOKEN is not set."""
     verdict = "passed" if outcome["result"] == "passed" else "failed"
-    lines = [f"### May backend checks: {verdict}", "", "| Stage | Result |", "|---|---|"]
+    if shard is None:
+        lines = [f"### May backend checks: {verdict}"]
+    else:
+        lines = [f"### May backend checks, shard {int(shard)} of {int(SHARDS)}: {verdict}"]
+    lines += ["", "| Stage | Result |", "|---|---|"]
     for name in STAGES:
         lines.append(f"| {name} | {WORDS[outcome['stages'][name]]} |")
     counts = outcome["tests"]
@@ -118,15 +137,19 @@ def fenced(block):
     return [fence + "text", *block, fence]
 
 
-def comment_body(sha, url, outcome, failed, shown=None):
-    """The one comment posted on the pull request. sha is the tested head; url this run, or None. shown, when given,
-    caps the failing tests, type errors and log lines listed, so the body fits."""
+def comment_body(sha, url, outcome, failed, shown=None, shard=None):
+    """The one comment posted on the pull request (one per shard). sha is the tested head; url this run, or None.
+    shown, when given, caps the failing tests, type errors and log lines listed, so the body fits."""
     if not SHA.fullmatch(sha or ""):
         raise BackendPostError("The tested commit is not an exact SHA")
     passed = outcome["result"] == "passed"
-    lines = [f"### May backend checks: {'passed' if passed else 'failed'}", "",
+    lines = [heading(outcome, shard), "",
              f"`{sha}`, on ubuntu-24.04 with the pinned Node 22.22.0 and a Postgres 16.15 service container "
-             "(may-app's backend-ci.yml, run from may-releases).", "", "| Stage | Result |", "|---|---|"]
+             "(may-app's backend-ci.yml, run from may-releases).", ""]
+    if shard is not None:
+        lines += [f"The test files are split into {SHARDS} shards, one job each; this is shard {shard}. The run is "
+                  f"green only when every shard passed.", ""]
+    lines += ["| Stage | Result |", "|---|---|"]
     for name in STAGES:
         lines.append(f"| {LABELS[name]} | {WORDS[outcome['stages'][name]]} |")
     counts, migrations = outcome["tests"], outcome["migrations"]
@@ -163,17 +186,21 @@ def comment_body(sha, url, outcome, failed, shown=None):
         lines += ["", "No detail was recorded for the failure. Nothing else from the logs is posted."]
     if url:
         lines += ["", f"Run: {url}"]
-    body = "\n".join(lines) + f"\n\n<!-- {MARKER} head={sha} -->" + FOOTER
+    body = "\n".join(lines) + f"\n\n<!-- {marker(shard)} head={sha} -->" + FOOTER
     if len(body) > MAX_BODY:
         widest = max([len(failed["failures"]), len(failed["typecheck"]),
                       *(len(t) for t in failed["tails"].values())]) if shown is None else shown
         if not widest:
             raise BackendPostError("The comment would be too long to post")
-        return comment_body(sha, url, outcome, failed, widest // 2)
+        return comment_body(sha, url, outcome, failed, widest // 2, shard)
     return body
 
 
-def post(sha, pr, call_api=github):
+def marker(shard):
+    return MARKER if shard is None else SHARD_MARKER.format(shard=shard, shards=SHARDS)
+
+
+def post(sha, pr, call_api=github, shard=None):
     require_step_secrets((COMMENT_TOKEN,))
     # Held in memory alone from here: never in a child's environment, a file, an argument or a printed line.
     token = os.environ.pop(COMMENT_TOKEN, "")
@@ -185,8 +212,8 @@ def post(sha, pr, call_api=github):
         raise BackendPostError("Runner temporary directory is unavailable")
     root = Path(raw).resolve()
     checkout, private = root / SOURCE, root / PRIVATE
-    outcome, failed = read_record(private)
-    write_summary(summary_lines(outcome, failed))
+    outcome, failed = read_record(private, shard)
+    write_summary(summary_lines(outcome, failed, shard))
     passed = outcome["result"] == "passed"
     total, errors = failed["total"], failed["typecheck_total"]
     if not token:
@@ -198,7 +225,7 @@ def post(sha, pr, call_api=github):
     # pull request's head, read again below, is the check that counts.
     if head_revision(checkout) != sha:
         raise BackendPostError("The tested checkout is not the dispatched commit; nothing was posted")
-    body = comment_body(sha, run_url(os.environ), outcome, failed)
+    body = comment_body(sha, run_url(os.environ), outcome, failed, shard=shard)
     if holds(body, token):
         raise BackendPostError("The comment holds a credential; nothing was posted")
     status, pull = call_api("GET", f"/repos/{APP_REPO}/pulls/{number}", None, token)
@@ -208,7 +235,7 @@ def post(sha, pr, call_api=github):
         validate_pull_request(pull, number, sha)
     except GateDenial:
         raise BackendPostError("The pull request is no longer open at the tested head; nothing was posted") from None
-    if not post_once(call_api, APP_REPO, number, sha, body, token, MARKER):
+    if not post_once(call_api, APP_REPO, number, sha, body, token, marker(shard)):
         print(f"May backend checks' result already posted for this head on may-app #{number}; nothing posted again")
         return 0 if passed else 1
     if passed:
@@ -222,8 +249,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--pr-number", required=True)
+    parser.add_argument("--shard", metavar="K")
     args = parser.parse_args()
-    return post(args.source_sha, args.pr_number)
+    try:
+        shard = None if args.shard is None else shard_number(args.shard)
+    except BackendTestsError:
+        raise BackendPostError("--shard is not a shard number of backend-unit-pr.yml's matrix; nothing was posted") from None
+    return post(args.source_sha, args.pr_number, shard=shard)
 
 
 if __name__ == "__main__":
