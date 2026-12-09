@@ -1920,7 +1920,7 @@ def android_unit_print_problems(root):
 # install scripts, typecheck, migrations and tests) or the cleanup. It is pinned whole: dispatch with exactly pr_number
 # and source_sha, read-only, Linux runners, backend-ci.yml's Postgres service exactly (BACKEND_SERVICES: 16.15 by digest,
 # trust auth on the runner's loopback, no secret), the pinned Node installed without carrying a value to later steps
-# (backend_unit.py finds it by path), nothing run but its eight commands and the result's one test, the backend job split into BACKEND_SHARDS
+# (backend_unit.py finds it by path), nothing run but its nine commands and the result's one test, the backend job split into BACKEND_SHARDS
 # matrix shards (each with --shard, backend_unit.SHARDS the same number) with a 45-minute job timeout (the whole suite
 # outgrew a 50-minute job by 4 Dec), a result job that fails unless every shard passed, the service's log silenced before any pull request code and checked for statement text at the
 # end (GitHub prints it at teardown), and no artifact (backend-ci.yml's log upload is dropped: this repository's artifacts are public), step summary or carried
@@ -1951,9 +1951,16 @@ BACKEND_RESULT_JOB = (
 BACKEND_LOG_GUARD = 'python3 -I -S -B tools/may_release/backend_unit.py --check-service-log "$MAY_PG_CONTAINER"'
 BACKEND_CLEANUP = ('rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-design-system" "$RUNNER_TEMP/may-private" '
                    '"$RUNNER_TEMP/may-npm" "$RUNNER_TEMP/may-tools"')
-BACKEND_RUNS = [GATE_COMPILE_PR, BACKEND_NODE, GATE_CHECK_PULL, PREPARE_ANDROID_PR, BACKEND_RUN, BACKEND_POST,
+# Right after the Node install and before the pull request check (so before any pull request code): the Xvfb, xdotool,
+# x11-utils and Openbox install for the desktop input test, which drives a real X screen under Openbox and skips without
+# them. Pinned whole (BACKEND_APT_STEP): exactly this name and run, with no env, secret, `with`, condition or other key.
+BACKEND_APT_NAME = "Install Xvfb, xdotool, x11-utils and Openbox for the real-screen desktop test"
+BACKEND_APT = "sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox"
+BACKEND_APT_STEP = "name: " + BACKEND_APT_NAME + "\n        run: " + BACKEND_APT + "\n"
+BACKEND_RUNS = [GATE_COMPILE_PR, BACKEND_NODE, BACKEND_APT, GATE_CHECK_PULL, PREPARE_ANDROID_PR, BACKEND_RUN, BACKEND_POST,
                 BACKEND_LOG_GUARD, BACKEND_CLEANUP]
 BACKEND_STEP_NAMES = ["Install the pinned, checksum-verified Node",
+                      BACKEND_APT_NAME,
                       "Check the pull request head and environment before fetching",
                       "Fetch the pull request head and pinned design system quietly",
                       "Run the backend checks without any credential, printing only pass or fail and counts",
@@ -2025,7 +2032,7 @@ def backend_unit_workflow_problems(text):
         found.append(name + "jobs are not exactly admission, backend and result")
     runs = [re.sub(r"\s+", " ", r).strip() for r in re.findall(r"(?m)^\s+(?:-\s+)?run:[ \t]*(.*)$", text)]
     if runs != BACKEND_RUNS or re.search(r"(?m)^\s+(?:-\s+)?run: *[|>]", text):
-        found.append(name + "runs something other than the gate, the Node install, the check, the fetch, the backend "
+        found.append(name + "runs something other than the gate, the Node install, the X screen tools install, the check, the fetch, the backend "
                      "checks, the post, the database log guard, the cleanup and the shards' result")
     steps = {job: job_steps(text, job)[1] for job in ("admission", "backend")}
     leading = {job: [chunk.split(":", 1)[0] for _, chunk in found_steps] for job, found_steps in steps.items()}
@@ -2035,7 +2042,7 @@ def backend_unit_workflow_problems(text):
             names != [""] + BACKEND_STEP_NAMES or "\n        if: always()\n" not in cleanup or \
             "\n        if: always()\n" not in (steps["backend"][-2][1] if len(steps["backend"]) > 1 else "") or \
             uses_in(text) != [CHECKOUT, CHECKOUT]:
-        found.append(name + "backend's steps are not exactly the Node install, check, fetch, checks, post, an "
+        found.append(name + "backend's steps are not exactly the Node install, the X screen tools install, check, fetch, checks, post, an "
                      "always-run database log guard and an always-run cleanup")
     if re.search(r"(?m)^\s*(defaults|shell|if|continue-on-error):", text.replace("        if: always()\n", "", 2)) or \
             text.count("timeout-minutes:") != 1 or "    timeout-minutes: 45\n" not in job_text(text, "backend"):
@@ -2045,7 +2052,7 @@ def backend_unit_workflow_problems(text):
             "    needs: admission\n" not in job or re.search(r"(?m)^    environment:", job_text(text, "admission")):
         found.append(name + "backend's environment is not the one admission chose, after admission")
     by_name = dict(steps["backend"])
-    node, check, fetch, checks, post, guard, clean = (by_name.get(n, "") for n in BACKEND_STEP_NAMES)
+    node, apt, check, fetch, checks, post, guard, clean = (by_name.get(n, "") for n in BACKEND_STEP_NAMES)
     # Each secret bound exactly once: the PR token in the pull request check, the read keys in the fetch, the comment
     # token in the post (after the pull request's own install scripts and tests have run). The checks get the source
     # SHA alone; the post the inputs and its token, no GitHub token; the Node install and the cleanup no env.
@@ -2062,6 +2069,14 @@ def backend_unit_workflow_problems(text):
                      "the post's comment token and the dispatch's inputs")
     if "${{ inputs." in "\n".join(runs):
         found.append(name + "interpolates inputs into shell")
+    # The X screen tools install, exactly BACKEND_APT_STEP and once, between the Node install and the pull request check:
+    # any other key on it (env, with, a condition), any other run, a copy or a move is refused.
+    backend_names = [step for step, _ in steps["backend"]]
+    if apt != BACKEND_APT_STEP or backend_names.count(BACKEND_APT_NAME) != 1 or \
+            BACKEND_STEP_NAMES[0] not in backend_names or \
+            backend_names.index(BACKEND_APT_NAME) != backend_names.index(BACKEND_STEP_NAMES[0]) + 1:
+        found.append(name + "the X screen tools install is not exactly apt-get's xvfb, xdotool, x11-utils and Openbox, "
+                     "once, right after the Node install and before the pull request check, with no env, secret or with")
     return found
 
 
