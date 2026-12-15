@@ -458,7 +458,8 @@ class PostTests(PostCase):
 
     def test_nothing_is_posted_once_the_pull_request_moved_closed_or_is_unreadable(self):
         for name, pull in (("moved", app_pull(head__sha=OTHER)), ("closed", app_pull(state="closed")),
-                           ("retargeted", app_pull(base__ref="release")), ("fork", app_pull(head__repo=None))):
+                           ("retargeted", app_pull(base__repo__full_name="someone/may-app")),
+                           ("no base", app_pull(base__ref="")), ("fork", app_pull(head__repo=None))):
             with self.subTest(case=name):
                 self.write()
                 self.calls, self.pull = [], pull
