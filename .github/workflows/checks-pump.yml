@@ -1,0 +1,31 @@
+name: May checks pump (dispatches the pull-request schedules every 15 minutes, then itself, so checks never wait on GitHub's schedule)
+on:
+  # GitHub starts this repository's scheduled runs only a few times a day, so the pump's run dispatches each
+  # pull-request schedule every 15 minutes and, before its time runs out, dispatches the pump again. This cron and a
+  # bare dispatch only start the chain again if it ever breaks.
+  schedule:
+    - cron: "3,33 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: may-checks-pump
+  cancel-in-progress: false
+jobs:
+  pump:
+    # GITHUB_TOKEN alone (actions: write, for bare dispatches on main of the four schedules and of this workflow:
+    # checks_pump.pump_dispatch refuses any other). No environment, no secret, no may-app or design-system read, no
+    # pull request code. Only counts are printed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Dispatch each pull-request schedule every 15 minutes, then the next pump run, with GITHUB_TOKEN alone
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I -S -B tools/may_release/checks_pump.py

@@ -277,6 +277,7 @@ WORKFLOW_MINTS = {
     "backend-unit-pr.yml": {"backend": ("ci-read", "ci-comment")},
     "web-tests-pr.yml": {"web": ("ci-read", "ci-comment")},
     "backend-ci-schedule.yml": {"pick": ("ci-read",)},
+    "web-ci-schedule.yml": {"pick": ("ci-read",)},
     "ios-core-pr.yml": {"core": ("ci-read", "ci-comment")},
     "ios-renders.yml": {"render": ("ci-read",), "publish": ("ci-comment",)},
     "android-renders.yml": {"render": ("ci-read",), "publish": ("ci-comment",)},
@@ -1954,8 +1955,10 @@ BACKEND_CLEANUP = ('rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-design
 # Right after the Node install and before the pull request check (so before any pull request code): the Xvfb, xdotool,
 # x11-utils and Openbox install for the desktop input test, which drives a real X screen under Openbox and skips without
 # them. Pinned whole (BACKEND_APT_STEP): exactly this name and run, with no env, secret, `with`, condition or other key.
+# The update may fail on a list the runner image adds (packages.microsoft.com answered 403 on 15 Dec and failed a shard):
+# Ubuntu's own lists still update, and the install fails loudly if a package is really missing.
 BACKEND_APT_NAME = "Install Xvfb, xdotool, x11-utils and Openbox for the real-screen desktop test"
-BACKEND_APT = "sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox"
+BACKEND_APT = "(sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox"
 BACKEND_APT_STEP = "name: " + BACKEND_APT_NAME + "\n        run: " + BACKEND_APT + "\n"
 BACKEND_RUNS = [GATE_COMPILE_PR, BACKEND_NODE, BACKEND_APT, GATE_CHECK_PULL, PREPARE_ANDROID_PR, BACKEND_RUN, BACKEND_POST,
                 BACKEND_LOG_GUARD, BACKEND_CLEANUP]
@@ -2535,6 +2538,14 @@ SCHEDULES = {
          "Dispatch the backend checks for the picked head, with no may-app credential",
          "Remove the carried numbers"],
         "May backend checks for may-app #{number} at {sha}", "actions/workflows/backend-unit-pr.yml/dispatches"),
+    # 15 Dec: web-tests-pr.yml had no schedule, so its checks ran only when someone dispatched them by hand.
+    "web-ci-schedule.yml": (
+        "web_ci_schedule.py", "may-web-ci-schedule", "may-web-ci",
+        ["List the web runs of the last 30 days, with no may-app credential",
+         "Pick the oldest may-app head touching web or contracts with no run yet, with no GitHub token",
+         "Dispatch the web checks for the picked head, with no may-app credential",
+         "Remove the carried numbers"],
+        "May web checks for may-app #{number} at {sha}", "actions/workflows/web-tests-pr.yml/dispatches"),
     "ds-tests-schedule.yml": (
         "ds_tests_schedule.py", "may-ds-tests-schedule", "may-ds-tests-ci",
         ["List the design-system test runs of the last 30 days, with no design-system credential",
@@ -2557,6 +2568,7 @@ SCHEDULE = "android-ci-schedule.yml"
 SCHEDULE_TOOL = SCHEDULES[SCHEDULE][0]
 SCHEDULE_DISPATCH = SCHEDULES[SCHEDULE][5]
 BACKEND_SCHEDULE = "backend-ci-schedule.yml"
+WEB_SCHEDULE = "web-ci-schedule.yml"
 WEEKLY_RELEASE = "weekly-release.yml"
 
 
@@ -2633,6 +2645,11 @@ def backend_ci_schedule_workflow_problems(text):
     return schedule_workflow_problems(BACKEND_SCHEDULE, text)
 
 
+@with_app_tokens("web-ci-schedule.yml")
+def web_ci_schedule_workflow_problems(text):
+    return schedule_workflow_problems(WEB_SCHEDULE, text)
+
+
 def schedule_tool_problems(root, workflow):
     tool, _, _, _, run_name, dispatch_path = SCHEDULES[workflow]
     lane = dispatch_path.split("/")[2]
@@ -2662,12 +2679,74 @@ def android_ci_schedule_tool_problems(root):
     return schedule_tool_problems(root, SCHEDULE)
 
 
-def backend_ci_schedule_tool_problems(root):
-    found = schedule_tool_problems(root, BACKEND_SCHEDULE)
+def backend_ci_schedule_tool_problems(root, workflow=BACKEND_SCHEDULE):
+    found = schedule_tool_problems(root, workflow)
     # Its may-app reads go through android_ci_schedule.app_get (pinned above), never a reader of its own.
-    tree = ast.parse((root / "tools/may_release" / SCHEDULES[BACKEND_SCHEDULE][0]).read_text())
+    tree = ast.parse((root / "tools/may_release" / SCHEDULES[workflow][0]).read_text())
     if function_source(tree, "app_get") is not None or "APP_REPO}/" in ast.unparse(tree):
-        found.append(SCHEDULES[BACKEND_SCHEDULE][0] + ": reads may-app other than through android_ci_schedule.app_get")
+        found.append(SCHEDULES[workflow][0] + ": reads may-app other than through android_ci_schedule.app_get")
+    return found
+
+
+def web_ci_schedule_tool_problems(root):
+    return backend_ci_schedule_tool_problems(root, WEB_SCHEDULE)
+
+
+# The checks pump (checks-pump.yml, checks_pump.py; 15 Dec): GitHub starts this repository's scheduled runs only a few
+# times a day, so the pump dispatches the pull-request schedules every 15 minutes and then itself. It is pinned whole:
+# its cron and a bare dispatch as its only triggers, one run at a time, one job with GITHUB_TOKEN alone and actions:
+# write, no environment, secret or pull request code, exactly one run line, and a tool whose one kind of write is
+# pump_dispatch, which refuses any path but a schedule's or its own dispatches before it sends anything.
+PUMP = "checks-pump.yml"
+PUMP_TOOL = "checks_pump.py"
+PUMP_SCHEDULES = ("android-ci-schedule.yml", "backend-ci-schedule.yml", "web-ci-schedule.yml", "ds-tests-schedule.yml")
+PUMP_RUN = "python3 -I -S -B tools/may_release/checks_pump.py"
+
+
+def checks_pump_workflow_problems(text):
+    name = PUMP + ": "
+    found = []
+    if re.findall(r"(?m)^([\w-]+):", text) != ["name", "on", "permissions", "concurrency", "jobs"]:
+        found.append(name + "top-level keys are not exactly name, on, permissions, concurrency, jobs")
+    trigger = text.partition("\non:\n")[2].partition("\npermissions:")[0]
+    if re.findall(r"(?m)^  ([\w-]+):", trigger) != ["schedule", "workflow_dispatch"] or text.count("cron:") != 1 or \
+            re.search(r"(?m)^    (inputs|types|branches):", trigger):
+        found.append(name + "is not its cron and a bare dispatch, only")
+    if "\nconcurrency:\n  group: may-checks-pump\n  cancel-in-progress: false\n" not in text:
+        found.append(name + "does not run one at a time in its own concurrency group, never cancelling a run")
+    if re.findall(r"(?m)^  ([\w-]+):", text.partition("\njobs:\n")[2]) != ["pump"]:
+        found.append(name + "jobs are not exactly pump")
+    writes = re.findall(r"(?m)^\s+[\w-]+:\s*write\b", text)
+    if "\npermissions:\n  contents: read\nconcurrency:" not in text or text.count("permissions:") != 2 or \
+            writes != ["      actions: write"]:
+        found.append(name + "permissions are not read-only but for the pump's actions: write")
+    runs = [re.sub(r"\s+", " ", r).strip() for r in re.findall(r"(?m)^\s+(?:-\s+)?run:[ \t]*(.*)$", text)]
+    if runs != [PUMP_RUN] or re.search(r"(?m)^\s+(?:-\s+)?run: *[|>]", text) or uses_in(text) != [CHECKOUT]:
+        found.append(name + "runs something other than checks_pump.py after the checkout")
+    if secrets_in(text) or "secrets." in text or text.count("github.token") != 1 or \
+            re.search(r"(?m)^\s*(environment|defaults|shell|if|continue-on-error|services|container):", text) or \
+            "upload-artifact" in text or "GITHUB_STEP_SUMMARY" in text or "GITHUB_ENV" in text or \
+            "${{ inputs." in text or "    timeout-minutes: 350\n" not in text or text.count("timeout-minutes:") != 1 or \
+            text.count("runs-on: ubuntu-24.04") != 1:
+        found.append(name + "holds something other than GITHUB_TOKEN on one Linux runner for at most 350 minutes")
+    return found
+
+
+def checks_pump_tool_problems(root):
+    path = root / "tools/may_release" / PUMP_TOOL
+    tree = ast.parse(path.read_text())
+    found = quiet_tool_problems(root, PUMP_TOOL, {"int(rounds)", "int(dispatched)", "int(waiting)", "int(refused)"},
+                                SCHEDULE_EXIT_CLASSES)
+    if assigned_literal(path, "SCHEDULES") != PUMP_SCHEDULES or assigned_literal(path, "PUMP") != PUMP:
+        found.append(PUMP_TOOL + ": SCHEDULES or PUMP is not the four pull-request schedules and the pump")
+    dispatch = function_source(tree, "pump_dispatch")
+    senders = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and called_name(n.func) == "Request" and
+               any(k.arg in ("data", "method") for k in n.keywords)]
+    first = dispatch.body[1] if dispatch and len(dispatch.body) > 1 else None
+    if dispatch is None or len(senders) != 1 or senders[0] not in list(ast.walk(dispatch)) or \
+            not isinstance(first, ast.If) or "path not in" not in ast.unparse(first.test) or \
+            not isinstance(first.body[0], ast.Raise):
+        found.append(PUMP_TOOL + ": a request writes somewhere other than pump_dispatch's checked dispatch")
     return found
 
 
@@ -3475,6 +3554,10 @@ def control_problems(root):
     found += compile_sandbox_problems(root)
     found += backend_ci_schedule_workflow_problems((flows / BACKEND_SCHEDULE).read_text())
     found += backend_ci_schedule_tool_problems(root)
+    found += web_ci_schedule_workflow_problems((flows / WEB_SCHEDULE).read_text())
+    found += web_ci_schedule_tool_problems(root)
+    found += checks_pump_workflow_problems((flows / PUMP).read_text())
+    found += checks_pump_tool_problems(root)
     found += renders_workflow_problems((flows / RENDERS).read_text())
     found += renders_print_problems(root)
     found += android_renders_workflow_problems((flows / ANDROID_RENDERS).read_text())

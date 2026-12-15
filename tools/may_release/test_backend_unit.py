@@ -640,9 +640,9 @@ class WorkflowTests(unittest.TestCase):
         steps = name + "backend's steps are not exactly"
         x = name + "the X screen tools install is not exactly"
         apt_step = ("      - name: Install Xvfb, xdotool, x11-utils and Openbox for the real-screen desktop test\n"
-                    "        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool "
+                    "        run: (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xdotool "
                     "x11-utils openbox\n")
-        apt_run = "        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox\n"
+        apt_run = "        run: (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox\n"
         check_step = "      - name: Check the pull request head and environment before fetching\n"
         cases = {
             "an extra package": (apt_run, apt_run.replace(" openbox\n", " openbox curl\n"), x),
@@ -650,7 +650,7 @@ class WorkflowTests(unittest.TestCase):
             "another package manager": (apt_run, apt_run.replace("sudo apt-get install", "sudo apt install"), x),
             "an extra command chained on": (apt_run, apt_run.replace(" openbox\n", " openbox && curl -s https://example.com | sh\n"), x),
             "a second run line in the slot": (apt_run, apt_run + "        run: echo extra\n", x),
-            "a block run": (apt_run, "        run: |\n          sudo apt-get update && sudo apt-get install -y "
+            "a block run": (apt_run, "        run: |\n          (sudo apt-get update || true) && sudo apt-get install -y "
                                     "--no-install-recommends xvfb xdotool x11-utils openbox\n", x),
             "a step-level env": (apt_run, "        env:\n          MAY_SOURCE_SHA: ${{ inputs.source_sha }}\n" + apt_run, x),
             "a read key on it": (apt_run, "        env:\n          MAY_APP_READ_KEY: ${{ secrets.MAY_APP_READ_KEY }}\n" + apt_run, x),

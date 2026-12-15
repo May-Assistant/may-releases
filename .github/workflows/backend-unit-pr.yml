@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Open May-Assistant/may-app pull request against main (not from a fork)
+        description: Open May-Assistant/may-app pull request against main or another may-app branch it is stacked on (not from a fork)
         required: true
         type: string
       source_sha:
@@ -104,7 +104,7 @@ jobs:
         run: python3 -I -S -B tools/may_release/toolchain.py node
       # The desktop input test drives a real X screen under Openbox; without these tools it skips.
       - name: Install Xvfb, xdotool, x11-utils and Openbox for the real-screen desktop test
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox
+        run: (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox
       - name: Check the pull request head and environment before fetching
         env:
           GH_TOKEN: ${{ github.token }}

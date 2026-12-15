@@ -140,7 +140,7 @@ class PostTests(unittest.TestCase):
             {"head": {"sha": OTHER, "ref": "f", "repo": {"full_name": "May-Assistant/may-app"}}},
             {"state": "closed"},
             {"head": {"sha": SHA, "ref": "f", "repo": {"full_name": "someone/may-app"}}},
-            {"base": {"ref": "feature", "repo": {"full_name": "May-Assistant/may-app"}}},
+            {"base": {"ref": "", "repo": {"full_name": "May-Assistant/may-app"}}},
             {"base": {"ref": "codex/may-web-preview", "repo": {"full_name": "someone/may-app"}}},
         ]:
             with self.subTest(changes=changes):

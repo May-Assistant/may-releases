@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Open May-Assistant/may-app pull request against main (not from a fork)
+        description: Open May-Assistant/may-app pull request against main or another may-app branch it is stacked on (not from a fork)
         required: true
         type: string
       source_sha:
