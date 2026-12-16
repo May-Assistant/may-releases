@@ -60,7 +60,7 @@ class AdmissionTests(unittest.TestCase):
             "a draft flag that is missing": ({k: v for k, v in pull().items() if k != "draft"}, "draft"),
             "a closed pull request": (pull(state="closed"), "not open"),
             "a fork": (pull(head={"sha": SHA, "repo": {"full_name": "someone/may-app"}}), "forks are refused"),
-            "another base branch": (pull(base={"ref": "release", "repo": {"full_name": "May-Assistant/may-app"}}), "not against may-app main"),
+            "another base repository": (pull(base={"ref": "main", "repo": {"full_name": "someone/may-app"}}), "not against a may-app branch"),
             "a head that is not a SHA": (pull(head={"sha": "main", "repo": {"full_name": "May-Assistant/may-app"}}), "unreadable"),
             "another pull request's answer": (pull(number=43), "unreadable"),
             "no answer": (None, "unreadable"),

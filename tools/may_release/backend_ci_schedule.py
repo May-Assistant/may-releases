@@ -13,7 +13,7 @@ The job is split so that no step holds two credentials (static_check.py pins it)
   the pull request number and head SHA, so a head with a run in that window is skipped: a head runs once. When a
   backend run is queued or running, nothing is dispatched (a second pending run in the same concurrency group would
   cancel the first).
-- pick (MAY_APP_PR_READ_TOKEN alone, held in may-native-compile-pr): lists may-app's open pull requests against main,
+- pick (MAY_APP_PR_READ_TOKEN alone, held in may-native-compile-pr): lists may-app's open pull requests against any may-app branch (stacked ones too),
   oldest first, keeps those from a may-app branch (never a fork) updated in the last 14 days, and for each head not run
   in the window reads its changed files and keeps it when one is under backend/ or is may-app's own (switched off)
   .github/workflows/backend-ci.yml: backend-ci.yml's own paths filter. The first such head is the pick.
@@ -154,21 +154,21 @@ def touches(files):
 
 
 def pick(token, tested, get=app_get, now=None):
-    """(number, sha, looked, backend): the oldest open may-app pull request against main from a may-app branch,
+    """(number, sha, looked, backend): the oldest open may-app pull request against any may-app branch (stacked ones too) from a may-app branch,
     updated in the last 14 days, whose head has had no backend run in the window and touches the paths, or None for
     number and sha; looked counts the heads whose files were read, backend those that touch the paths. A pull request
     whose files can't be read, or that has more than 3000, is passed over, not the run stopped. Nothing read here is
     printed."""
     looked = backend = 0
     since = (now or datetime.datetime.now(datetime.timezone.utc)) - STALE
-    for candidate in listing(get, "pulls?state=open&base=main&sort=created&direction=asc", token):
+    for candidate in listing(get, "pulls?state=open&sort=created&direction=asc", token):
         if not isinstance(candidate, dict):
             continue
         number, head, base = candidate.get("number"), candidate.get("head") or {}, candidate.get("base") or {}
         sha = head.get("sha") if isinstance(head, dict) else None
         if not isinstance(number, int) or isinstance(number, bool) or not NUMBER.fullmatch(str(number)) or \
                 not isinstance(sha, str) or not SHA.fullmatch(sha) or candidate.get("state") != "open" or \
-                not isinstance(base, dict) or base.get("ref") != "main" or \
+                not isinstance(base, dict) or not isinstance(base.get("ref"), str) or not base["ref"] or \
                 (base.get("repo") or {}).get("full_name") != APP_REPO or \
                 (head.get("repo") or {}).get("full_name") != APP_REPO or (number, sha) in tested or \
                 not updated_since(candidate, since):

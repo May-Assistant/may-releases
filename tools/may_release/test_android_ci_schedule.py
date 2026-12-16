@@ -26,9 +26,10 @@ NOW = datetime.datetime(2026, 10, 18, 13, 0, tzinfo=datetime.timezone.utc)
 RUN = {"GITHUB_REPOSITORY": "May-Assistant/may-releases", "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "schedule"}
 
 
-def pull(number, sha, head_repo="May-Assistant/may-app", base="main", updated="2026-10-18T12:00:00Z"):
+def pull(number, sha, head_repo="May-Assistant/may-app", base="main", updated="2026-10-18T12:00:00Z",
+         base_repo="May-Assistant/may-app"):
     return {"number": number, "state": "open", "title": PRIVATE, "updated_at": updated, "head": {"sha": sha, "ref": PRIVATE, "repo": {"full_name": head_repo}},
-            "base": {"ref": base, "repo": {"full_name": "May-Assistant/may-app"}}}
+            "base": {"ref": base, "repo": {"full_name": base_repo}}}
 
 
 class FakeApp:
@@ -39,7 +40,7 @@ class FakeApp:
 
     def __call__(self, path, token):
         self.paths.append(path)
-        if path.startswith("pulls?state=open&base=main&sort=created&direction=asc&per_page=100&page="):
+        if path.startswith("pulls?state=open&sort=created&direction=asc&per_page=100&page="):
             return 200, json.dumps(self.pulls if path.endswith("page=1") else []).encode()
         number = int(path.split("/")[1])
         found = self.files.get(number)
@@ -135,12 +136,20 @@ class PickTests(unittest.TestCase):
         self.assertFalse(touches(["android/x", None, {"filename": 3}]))
 
     def test_the_oldest_untested_same_repository_head_touching_android_is_picked(self):
-        app = FakeApp([pull(1, SHA, head_repo="someone/may-app"), pull(2, OTHER, base="claude/x"), pull(3, THIRD),
+        app = FakeApp([pull(1, SHA, head_repo="someone/may-app"), pull(2, OTHER, base_repo="someone/may-app"), pull(3, THIRD),
                        pull(4, SHA), pull(5, OTHER), pull(6, THIRD)],
                       {1: ["android/x"], 2: ["android/x"], 3: ["android/x"], 4: ["backend/x.ts"], 5: ["android/x"], 6: ["android/x"]})
         self.assertEqual(pick(TOKEN, {(3, THIRD)}, app, NOW), (5, OTHER, 2, 1))
         self.assertEqual([p.split("?")[0] for p in app.paths[1:]], ["pulls/4/files", "pulls/5/files"],
                          "a fork, another base and a head already run have no files read")
+
+    def test_a_pull_request_stacked_on_another_may_app_branch_is_picked(self):
+        app = FakeApp([pull(2, OTHER, base="claude/x")], {2: ["android/x"]})
+        self.assertEqual(pick(TOKEN, set(), app, NOW), (2, OTHER, 1, 1))
+        for base in ("", None, 7):
+            with self.subTest(base=base):
+                app = FakeApp([pull(2, OTHER, base=base)], {2: ["android/x"]})
+                self.assertEqual(pick(TOKEN, set(), app, NOW), (None, None, 0, 0))
 
     def test_a_new_head_on_a_tested_pull_request_is_picked(self):
         app = FakeApp([pull(3, OTHER)], {3: ["android/x"]})

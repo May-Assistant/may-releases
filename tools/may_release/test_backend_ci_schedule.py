@@ -103,11 +103,15 @@ class PickTests(unittest.TestCase):
         self.assertFalse(touches(["backend/x", None, {"filename": 3}]))
 
     def test_the_oldest_untested_same_repository_head_touching_the_backend_is_picked(self):
-        app = FakeApp([pull(1, SHA, head_repo="someone/may-app", updated=updated()), pull(2, OTHER, base="claude/x", updated=updated()),
+        app = FakeApp([pull(1, SHA, head_repo="someone/may-app", updated=updated()), pull(2, OTHER, base_repo="someone/may-app", updated=updated()),
                        pull(3, THIRD, updated=updated()), pull(4, SHA, updated=updated()), pull(5, OTHER, updated=updated())],
                       {1: ["backend/x"], 2: ["backend/x"], 3: ["backend/x"], 4: ["android/x.kt"], 5: ["backend/x"]})
         self.assertEqual(pick(TOKEN, {(3, THIRD)}, app, NOW), (5, OTHER, 2, 1))
         self.assertEqual([p.split("?")[0] for p in app.paths[1:]], ["pulls/4/files", "pulls/5/files"])
+
+    def test_a_pull_request_stacked_on_another_may_app_branch_is_picked(self):
+        app = FakeApp([pull(2, OTHER, base="claude/x", updated=updated())], {2: ["backend/x"]})
+        self.assertEqual(pick(TOKEN, set(), app, NOW), (2, OTHER, 1, 1))
 
     def test_a_stale_pull_request_is_passed_over_and_forty_heads_at_most_are_read(self):
         app = FakeApp([pull(1, SHA, updated=updated(15)), pull(2, OTHER, updated=updated(1))], {1: ["backend/x"], 2: ["backend/x"]})

@@ -58,6 +58,11 @@ class PullRequestAdmissionTests(unittest.TestCase):
         validate_pull_request(pull(), 42, SHA)
         validate_pull_request(pull(draft=True), 42, SHA)
 
+    def test_accepts_a_pull_request_stacked_on_another_may_app_branch(self):
+        for ref in ("claude/split-1", "codex/may-web-preview", "release"):
+            with self.subTest(ref=ref):
+                validate_pull_request(pull(base__ref=ref), 42, SHA)
+
     def test_refuses_everything_else(self):
         cases = {
             "a commit that is not the head": (pull(), OTHER, "Source SHA is not the pull request's current head"),
@@ -65,8 +70,10 @@ class PullRequestAdmissionTests(unittest.TestCase):
             "a merged pull request": (pull(state="closed", merged=True), SHA, "Pull request is not open"),
             "a fork": (pull(head__repo={"full_name": "someone/may-app"}), SHA, "forks are refused"),
             "a deleted fork": (pull(head__repo=None), SHA, "forks are refused"),
-            "another base branch": (pull(base__ref="release"), SHA, "not against may-app main"),
-            "another base repository": (pull(base__repo={"full_name": "someone/may-app"}), SHA, "not against may-app main"),
+            "an empty base branch": (pull(base__ref=""), SHA, "not against a may-app branch"),
+            "no base branch": (pull(base__ref=None), SHA, "not against a may-app branch"),
+            "another base repository": (pull(base__repo={"full_name": "someone/may-app"}), SHA, "not against a may-app branch"),
+            "no base repository": (pull(base__repo=None), SHA, "not against a may-app branch"),
             "another pull request's answer": (pull(number=43), SHA, "unreadable"),
             "no answer": (None, SHA, "unreadable"),
         }
@@ -94,15 +101,14 @@ class FakeResponse(io.BytesIO):
 class AdmissionCommandTests(unittest.TestCase):
     """gate.py's CLI for compile-pr, with GitHub's API answered by a fake."""
 
-    def test_preview_is_admitted_only_by_the_main_web_workflow(self):
+    def test_preview_base_is_admitted_like_any_stacked_base(self):
         value = pull(base__ref="codex/may-web-preview")
         env = {"GITHUB_WORKFLOW_REF": "May-Assistant/may-releases/.github/workflows/web-tests-pr.yml@refs/heads/main"}
-        denial, _, written = self.run_gate(self.CHECK + ["--web-preview"], self.answers(value), env)
-        self.assertIsNone(denial)
-        self.assertIn("may-native-compile-pr", written)
-        denial, _, written = self.run_gate(self.CHECK, self.answers(value), env)
-        self.assertIsNotNone(denial)
-        self.assertEqual(written, "")
+        for args in (self.CHECK + ["--web-preview"], self.CHECK):
+            with self.subTest(args=args):
+                denial, _, written = self.run_gate(args, self.answers(value), env)
+                self.assertIsNone(denial)
+                self.assertIn("may-native-compile-pr", written)
 
     def test_preview_option_refuses_other_workflows_before_any_metadata_read(self):
         for ref in [None, "May-Assistant/may-releases/.github/workflows/backend-unit-pr.yml@refs/heads/main",
@@ -121,7 +127,7 @@ class AdmissionCommandTests(unittest.TestCase):
 
     def test_preview_route_keeps_exact_head_same_repo_open_and_base_checks(self):
         env = {"GITHUB_WORKFLOW_REF": "May-Assistant/may-releases/.github/workflows/web-tests-pr.yml@refs/heads/main"}
-        for changes in [{"base__ref": "feature"}, {"base__repo__full_name": "someone/may-app"},
+        for changes in [{"base__ref": ""}, {"base__repo__full_name": "someone/may-app"},
                         {"head__repo__full_name": "someone/may-app"}, {"head__sha": OTHER}, {"state": "closed"}]:
             with self.subTest(changes=changes):
                 value = pull(base__ref="codex/may-web-preview")

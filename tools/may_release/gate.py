@@ -238,19 +238,22 @@ def validate_web_preview_route(action, enabled, workflow_ref):
 
 
 def validate_pull_request(pull, number, sha, *, web_preview=False):
-    """The may-app pull request (GET /repos/May-Assistant/may-app/pulls/{number}) is open, against
-    may-app's main (or the fixed preview base for the opted-in web workflow), from may-app itself,
-    and its head is exactly sha. Anything unreadable denies."""
+    """The may-app pull request (GET /repos/May-Assistant/may-app/pulls/{number}) is open, against a branch of may-app
+    itself (main, or another may-app branch when the pull request is stacked on one), from may-app itself, and its head
+    is exactly sha. Anything unreadable denies.
+
+    A stacked pull request's base admits no one new: its head must be a may-app branch, and whoever can push that
+    branch can open the same head against main. Only the head is fetched (refs/pull/<number>/head), so the base never
+    reaches the runner. web_preview is kept for its callers; the preview base is one such stacked base."""
     if not isinstance(pull, dict) or pull.get("number") != number:
         raise GateDenial("Pull request metadata is unreadable")
     if pull.get("state") != "open":
         raise GateDenial("Pull request is not open")
     base, head = pull.get("base") or {}, pull.get("head") or {}
-    admitted_bases = ("main", "codex/may-web-preview") if web_preview else ("main",)
-    if base.get("ref") not in admitted_bases or (base.get("repo") or {}).get("full_name") != APP_REPO:
-        if web_preview:
-            raise GateDenial("Web-check pull request is not against an admitted may-app base")
-        raise GateDenial("Pull request is not against may-app main")
+    ref = base.get("ref") if isinstance(base, dict) else None
+    if not isinstance(ref, str) or not ref or not isinstance(base.get("repo"), dict) or \
+            base["repo"].get("full_name") != APP_REPO:
+        raise GateDenial("Pull request is not against a may-app branch")
     if (head.get("repo") or {}).get("full_name") != APP_REPO:
         raise GateDenial("Pull request head is not in may-app itself (forks are refused)")
     if head.get("sha") != sha:
