@@ -16,7 +16,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: may-backend-unit-pr
+  group: may-backend-unit-pr-${{ inputs.pr_number }}
   cancel-in-progress: false
 jobs:
   admission:
