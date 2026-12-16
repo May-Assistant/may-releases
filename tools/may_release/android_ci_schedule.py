@@ -15,7 +15,7 @@ The job is split so that no step holds two credentials (static_check.py pins it)
   its head leaves the window, and is not run again. When a unit run is queued or running, nothing is dispatched (a second pending run in the same concurrency
   group would cancel the first).
 - pick (MAY_APP_PR_READ_TOKEN alone, held in may-native-compile-pr): lists may-app's open pull requests against
-  any may-app branch (stacked ones too), oldest first, keeps those from a may-app branch (never a fork), and for each head not run in the window
+  any may-app branch (stacked ones too), most recently updated first, keeps those from a may-app branch (never a fork), and for each head not run in the window
   reads its changed files and keeps it when one is under android/, contracts/, shared/ or gradle/, or is
   tools/release/android.sh (the design-system lock is android/design-system.lock). The first such head is the pick.
 - dispatch (GITHUB_TOKEN alone, the job's one write scope, actions: write): one POST to android-unit-pr.yml's
@@ -229,13 +229,13 @@ def updated_since(candidate, since):
 
 
 def pick(token, tested, get=app_get, now=None):
-    """(number, sha, looked, android): the oldest open may-app pull request against any may-app branch (stacked ones too) from a may-app branch,
+    """(number, sha, looked, android): the most recently updated open may-app pull request against any may-app branch (stacked ones too) from a may-app branch,
     updated in the last 14 days, whose head has had no unit run in the window and touches the paths, or None for number and sha; looked counts the heads
     whose files were read, android those that touch the paths. A pull request whose files can't be read, or that has
     more than 3000, is passed over, not the run stopped. Nothing read here is printed."""
     looked = android = 0
     since = (now or datetime.datetime.now(datetime.timezone.utc)) - STALE
-    for candidate in listing(get, "pulls?state=open&sort=created&direction=asc", token):
+    for candidate in listing(get, "pulls?state=open&sort=updated&direction=desc", token):
         if not isinstance(candidate, dict):
             continue
         number, head, base = candidate.get("number"), candidate.get("head") or {}, candidate.get("base") or {}

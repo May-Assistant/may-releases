@@ -84,7 +84,7 @@ class RoundTests(unittest.TestCase):
                 self.assertEqual(busy(SCHEDULES[0], TOKEN, lambda path, token: answer), expected)
 
     def test_a_round_dispatches_each_idle_schedule_once_and_counts_the_rest(self):
-        states = dict(zip(SCHEDULES, ("completed", "in_progress", None, "completed")))
+        states = dict(zip(SCHEDULES, ("completed", "in_progress", None, "completed", "completed")))
         sent = []
 
         def get(path, token):
@@ -93,9 +93,9 @@ class RoundTests(unittest.TestCase):
         def post(path, token, payload):
             sent.append(path)
             return 403 if "ds-tests" in path else 204
-        self.assertEqual(round_once(TOKEN, get, post), (2, 1, 1))
+        self.assertEqual(round_once(TOKEN, get, post), (3, 1, 1))
         self.assertEqual(sent, [dispatch_path(w) for w in ("android-ci-schedule.yml", "web-ci-schedule.yml",
-                                                          "ds-tests-schedule.yml")])
+                                                          "ios-core-schedule.yml", "ds-tests-schedule.yml")])
 
 
 class PumpTests(unittest.TestCase):
@@ -121,7 +121,7 @@ class PumpTests(unittest.TestCase):
         self.assertEqual(slept, [900] * 22)
         self.assertEqual(sent.count(dispatch_path(PUMP)), 1)
         self.assertEqual(sent[-1], dispatch_path(PUMP))
-        self.assertEqual(len(sent), 23 * 4 + 1)
+        self.assertEqual(len(sent), 23 * 5 + 1)
         self.assertTrue(self.out.endswith("May checks pump: 23 rounds done; the next pump run is dispatched\n"))
         self.assertLess(tool.FOR, 350 * 60, "inside the job's 350-minute timeout")
 

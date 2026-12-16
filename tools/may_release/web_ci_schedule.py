@@ -14,7 +14,7 @@ The job is split so that no step holds two credentials (static_check.py pins it)
   web run is queued or running, nothing is dispatched (a second pending run in the same concurrency group would
   cancel the first).
 - pick (MAY_APP_PR_READ_TOKEN alone, held in may-native-compile-pr): lists may-app's open pull requests against any
-  may-app branch (stacked ones too), oldest first, keeps those from a may-app branch (never a fork) updated in the last
+  may-app branch (stacked ones too), most recently updated first, keeps those from a may-app branch (never a fork) updated in the last
   14 days, and for each head not run in the window reads its changed files and keeps it when one is under web/ (the
   web app) or contracts/ (the API contract its tests read). The first such head is the pick.
 - dispatch (GITHUB_TOKEN alone, the job's one write scope, actions: write): one POST to web-tests-pr.yml's
@@ -154,14 +154,14 @@ def touches(files):
 
 
 def pick(token, tested, get=app_get, now=None):
-    """(number, sha, looked, web): the oldest open may-app pull request against any may-app branch (stacked ones too) from a may-app branch,
+    """(number, sha, looked, web): the most recently updated open may-app pull request against any may-app branch (stacked ones too) from a may-app branch,
     updated in the last 14 days, whose head has had no web run in the window and touches the paths, or None for
     number and sha; looked counts the heads whose files were read, web those that touch the paths. A pull request
     whose files can't be read, or that has more than 3000, is passed over, not the run stopped. Nothing read here is
     printed."""
     looked = web = 0
     since = (now or datetime.datetime.now(datetime.timezone.utc)) - STALE
-    for candidate in listing(get, "pulls?state=open&sort=created&direction=asc", token):
+    for candidate in listing(get, "pulls?state=open&sort=updated&direction=desc", token):
         if not isinstance(candidate, dict):
             continue
         number, head, base = candidate.get("number"), candidate.get("head") or {}, candidate.get("base") or {}

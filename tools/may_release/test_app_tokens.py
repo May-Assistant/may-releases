@@ -17,6 +17,7 @@ CHECKERS = {
     "web-tests-pr.yml": static_check.web_tests_workflow_problems,
     "backend-ci-schedule.yml": static_check.backend_ci_schedule_workflow_problems,
     "web-ci-schedule.yml": static_check.web_ci_schedule_workflow_problems,
+    "ios-core-schedule.yml": static_check.ios_core_schedule_workflow_problems,
     "ios-core-pr.yml": static_check.ios_core_workflow_problems,
     "ios-renders.yml": static_check.renders_workflow_problems,
     "android-renders.yml": static_check.android_renders_workflow_problems,
@@ -103,7 +104,7 @@ class MintMutationTests(unittest.TestCase):
     def test_a_mint_after_another_step_is_refused(self):
         text = workflow(SCHEDULE)
         mint = static_check.mint_step("ci-read")
-        runs = text[text.index("      - name: List the unit runs"):text.index("      - name: Pick the oldest")]
+        runs = text[text.index("      - name: List the unit runs"):text.index("      - name: Pick the latest-updated")]
         moved = text.replace(mint, "").replace(runs, runs + mint)
         self.assertNotEqual(moved, text)
         self.assertTrue(static_check.android_ci_schedule_workflow_problems(moved))

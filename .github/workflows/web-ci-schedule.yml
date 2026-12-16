@@ -59,7 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I -S -B tools/may_release/web_ci_schedule.py runs
-      - name: Pick the oldest may-app head touching web or contracts with no run yet, with no GitHub token
+      - name: Pick the latest-updated may-app head touching web or contracts with no run yet, with no GitHub token
         env:
           MAY_APP_PR_READ_TOKEN: ${{ steps.ci-read.outputs.token || secrets.MAY_APP_PR_READ_TOKEN }}
         run: python3 -I -S -B tools/may_release/web_ci_schedule.py pick

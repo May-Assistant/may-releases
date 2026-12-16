@@ -1,8 +1,8 @@
 """May's checks pump (checks-pump.yml): every 15 minutes, dispatch each pull-request schedule, so may-app and
 may-design-system heads get their checks without waiting on GitHub's own schedule.
 
-Why: the schedules (android-ci-schedule.yml, backend-ci-schedule.yml, web-ci-schedule.yml, ds-tests-schedule.yml) are
-set to every 15 minutes, but GitHub starts this repository's scheduled runs only one to three times a day (each
+Why: the schedules (android-ci-schedule.yml, backend-ci-schedule.yml, web-ci-schedule.yml, ios-core-schedule.yml,
+ds-tests-schedule.yml) are set to every 15 minutes, but GitHub starts this repository's scheduled runs only one to three times a day (each
 schedule's run list, Dec 2026), and each run checks one head. GitHub does start a run that this repository's own
 GITHUB_TOKEN dispatches, so the pump dispatches each schedule itself and then, before its job's time runs out,
 dispatches the pump again. Its own cron is only the restart if that chain ever breaks.
@@ -29,7 +29,8 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from android_ci_schedule import API, BUSY, ScheduleError, check_run
 from gate import CONTROL_REPO, GateDenial
 
-SCHEDULES = ("android-ci-schedule.yml", "backend-ci-schedule.yml", "web-ci-schedule.yml", "ds-tests-schedule.yml")
+SCHEDULES = ("android-ci-schedule.yml", "backend-ci-schedule.yml", "web-ci-schedule.yml", "ios-core-schedule.yml",
+             "ds-tests-schedule.yml")
 PUMP = "checks-pump.yml"
 # 15 minutes between rounds, the schedules' own cron; the job's timeout (checks-pump.yml) is 350 minutes, so the
 # pump hands on to its next run at 330, well inside it.
