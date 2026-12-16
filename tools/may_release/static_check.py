@@ -1509,7 +1509,7 @@ def android_renders_workflow_problems(text):
     return found
 
 
-ANDROID_RENDERS_PRINT_VALUES = {"word", "int(count)"}
+ANDROID_RENDERS_PRINT_VALUES = {"word", "int(count)", "int(left)"}
 
 
 def android_renders_print_problems(root):
