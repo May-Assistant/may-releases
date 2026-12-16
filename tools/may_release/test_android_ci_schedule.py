@@ -40,7 +40,7 @@ class FakeApp:
 
     def __call__(self, path, token):
         self.paths.append(path)
-        if path.startswith("pulls?state=open&sort=created&direction=asc&per_page=100&page="):
+        if path.startswith("pulls?state=open&sort=updated&direction=desc&per_page=100&page="):
             return 200, json.dumps(self.pulls if path.endswith("page=1") else []).encode()
         number = int(path.split("/")[1])
         found = self.files.get(number)

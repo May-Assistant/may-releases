@@ -278,6 +278,7 @@ WORKFLOW_MINTS = {
     "web-tests-pr.yml": {"web": ("ci-read", "ci-comment")},
     "backend-ci-schedule.yml": {"pick": ("ci-read",)},
     "web-ci-schedule.yml": {"pick": ("ci-read",)},
+    "ios-core-schedule.yml": {"pick": ("ci-read",)},
     "ios-core-pr.yml": {"core": ("ci-read", "ci-comment")},
     "ios-renders.yml": {"render": ("ci-read",), "publish": ("ci-comment",)},
     "android-renders.yml": {"render": ("ci-read",), "publish": ("ci-comment",)},
@@ -2527,14 +2528,14 @@ SCHEDULES = {
     "android-ci-schedule.yml": (
         "android_ci_schedule.py", "may-android-ci-schedule", "may-android-ci",
         ["List the unit runs of the last 30 days, with no may-app credential",
-         "Pick the oldest may-app head touching Android with no run yet, with no GitHub token",
+         "Pick the latest-updated may-app head touching Android with no run yet, with no GitHub token",
          "Dispatch the unit suites for the picked head, with no may-app credential",
          "Remove the carried numbers"],
         "May Android unit suites for may-app #{number} at {sha}", "actions/workflows/android-unit-pr.yml/dispatches"),
     "backend-ci-schedule.yml": (
         "backend_ci_schedule.py", "may-backend-ci-schedule", "may-backend-ci",
         ["List the backend runs of the last 30 days, with no may-app credential",
-         "Pick the oldest may-app head touching the backend with no run yet, with no GitHub token",
+         "Pick the latest-updated may-app head touching the backend with no run yet, with no GitHub token",
          "Dispatch the backend checks for the picked head, with no may-app credential",
          "Remove the carried numbers"],
         "May backend checks for may-app #{number} at {sha}", "actions/workflows/backend-unit-pr.yml/dispatches"),
@@ -2542,10 +2543,18 @@ SCHEDULES = {
     "web-ci-schedule.yml": (
         "web_ci_schedule.py", "may-web-ci-schedule", "may-web-ci",
         ["List the web runs of the last 30 days, with no may-app credential",
-         "Pick the oldest may-app head touching web or contracts with no run yet, with no GitHub token",
+         "Pick the latest-updated may-app head touching web or contracts with no run yet, with no GitHub token",
          "Dispatch the web checks for the picked head, with no may-app credential",
          "Remove the carried numbers"],
         "May web checks for may-app #{number} at {sha}", "actions/workflows/web-tests-pr.yml/dispatches"),
+    # 16 Dec: ios-core-pr.yml had no schedule either (may-app #1329 broke a MayCore test on main unseen).
+    "ios-core-schedule.yml": (
+        "ios_core_schedule.py", "may-ios-core-schedule", "may-ios-core-ci",
+        ["List the iOS core runs of the last 30 days, with no may-app credential",
+         "Pick the latest-updated may-app head touching MayCore or what its tests read with no run yet, with no GitHub token",
+         "Dispatch the iOS core suite for the picked head, with no may-app credential",
+         "Remove the carried numbers"],
+        "May iOS core suite for may-app #{number} at {sha}", "actions/workflows/ios-core-pr.yml/dispatches"),
     "ds-tests-schedule.yml": (
         "ds_tests_schedule.py", "may-ds-tests-schedule", "may-ds-tests-ci",
         ["List the design-system test runs of the last 30 days, with no design-system credential",
@@ -2569,6 +2578,7 @@ SCHEDULE_TOOL = SCHEDULES[SCHEDULE][0]
 SCHEDULE_DISPATCH = SCHEDULES[SCHEDULE][5]
 BACKEND_SCHEDULE = "backend-ci-schedule.yml"
 WEB_SCHEDULE = "web-ci-schedule.yml"
+IOS_CORE_SCHEDULE = "ios-core-schedule.yml"
 WEEKLY_RELEASE = "weekly-release.yml"
 
 
@@ -2650,6 +2660,11 @@ def web_ci_schedule_workflow_problems(text):
     return schedule_workflow_problems(WEB_SCHEDULE, text)
 
 
+@with_app_tokens("ios-core-schedule.yml")
+def ios_core_schedule_workflow_problems(text):
+    return schedule_workflow_problems(IOS_CORE_SCHEDULE, text)
+
+
 def schedule_tool_problems(root, workflow):
     tool, _, _, _, run_name, dispatch_path = SCHEDULES[workflow]
     lane = dispatch_path.split("/")[2]
@@ -2692,6 +2707,10 @@ def web_ci_schedule_tool_problems(root):
     return backend_ci_schedule_tool_problems(root, WEB_SCHEDULE)
 
 
+def ios_core_schedule_tool_problems(root):
+    return backend_ci_schedule_tool_problems(root, IOS_CORE_SCHEDULE)
+
+
 # The checks pump (checks-pump.yml, checks_pump.py; 15 Dec): GitHub starts this repository's scheduled runs only a few
 # times a day, so the pump dispatches the pull-request schedules every 15 minutes and then itself. It is pinned whole:
 # its cron and a bare dispatch as its only triggers, one run at a time, one job with GITHUB_TOKEN alone and actions:
@@ -2699,7 +2718,8 @@ def web_ci_schedule_tool_problems(root):
 # pump_dispatch, which refuses any path but a schedule's or its own dispatches before it sends anything.
 PUMP = "checks-pump.yml"
 PUMP_TOOL = "checks_pump.py"
-PUMP_SCHEDULES = ("android-ci-schedule.yml", "backend-ci-schedule.yml", "web-ci-schedule.yml", "ds-tests-schedule.yml")
+PUMP_SCHEDULES = ("android-ci-schedule.yml", "backend-ci-schedule.yml", "web-ci-schedule.yml", "ios-core-schedule.yml",
+                  "ds-tests-schedule.yml")
 PUMP_RUN = "python3 -I -S -B tools/may_release/checks_pump.py"
 
 
@@ -3556,6 +3576,8 @@ def control_problems(root):
     found += backend_ci_schedule_tool_problems(root)
     found += web_ci_schedule_workflow_problems((flows / WEB_SCHEDULE).read_text())
     found += web_ci_schedule_tool_problems(root)
+    found += ios_core_schedule_workflow_problems((flows / IOS_CORE_SCHEDULE).read_text())
+    found += ios_core_schedule_tool_problems(root)
     found += checks_pump_workflow_problems((flows / PUMP).read_text())
     found += checks_pump_tool_problems(root)
     found += renders_workflow_problems((flows / RENDERS).read_text())
