@@ -503,17 +503,26 @@ class PostTests(unittest.TestCase):
         self.assertIn("**1 compiler error**", body)
         self.assertIn("ios/MayCore/Sources/MayCore/A.swift:3:7\n    cannot find 'x' in scope", body)
 
-    def test_a_pass_or_a_skip_posts_nothing(self):
-        for result in ("passed", "skipped"):
-            with self.subTest(result=result):
-                self.calls = []
-                self.write(*recorded(result, [], {"build": "passed", "tests": "passed"}))
-                if result == "skipped":
-                    with self.assertRaises(tool.IosCoreError, msg="a skip is no longer a result"):
-                        self.post(self.api())
-                    continue
-                self.assertEqual(self.post(self.api()), (0, "May iOS core suite: nothing to post\n"))
-                self.assertEqual(self.calls, [])
+    def test_a_pass_posts_a_short_pass_comment_and_a_skip_is_refused(self):
+        self.write(*recorded("passed", [], {"build": "passed", "tests": "passed"}, (3207, 8, 0)))
+        code, out = self.post(self.api())
+        self.assertEqual((code, out), (0, "May iOS core suite passed; the pass posted to may-app #42\n"))
+        [body] = self.posted()
+        self.assertTrue(body.startswith("### May iOS core suite: passed\n"))
+        self.assertIn("Executed 3207 tests, with 8 skipped and 0 failures.", body)
+        self.assertIn(f"<!-- {tool.MARKER} head={SHA} -->", body)
+        self.assertNotIn(PRIVATE, body)
+        self.calls = []
+        self.assertEqual(self.post(self.api(comments=[{"body": f"<!-- {tool.MARKER} head={SHA} -->",
+                                                       "user": {"login": "may-ci[bot]", "type": "Bot"}}]))[0], 0,
+                         "a pass already posted for this head is not posted again, and still passes")
+        self.assertNotIn("POST", [m for m, _, _ in self.calls])
+        self.calls = []
+        self.assertEqual(self.post(self.api(), token=None)[0], 0, "a pass without the token still passes")
+        self.assertEqual(self.calls, [])
+        self.write(*recorded("skipped", [], {"build": "passed", "tests": "passed"}))
+        with self.assertRaises(tool.IosCoreError, msg="a skip is no longer a result"):
+            self.post(self.api())
 
     def test_a_missing_package_is_posted_as_such(self):
         self.write(*recorded("failed", [], {"build": "not run", "tests": "not run"}, None))

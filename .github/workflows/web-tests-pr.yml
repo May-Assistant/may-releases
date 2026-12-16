@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: may-web-tests
+  group: may-web-tests-${{ inputs.pr_number }}
   cancel-in-progress: false
 jobs:
   admission:

@@ -295,7 +295,7 @@ class WorkflowTests(unittest.TestCase):
             "an artifact": self.text + "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n",
             "the native fetch": self.text.replace(" --web\n", "\n"),
             "a longer timeout": self.text.replace("timeout-minutes: 50", "timeout-minutes: 90"),
-            "another concurrency group": self.text.replace("group: may-web-tests", "group: may-backend-unit-pr"),
+            "another concurrency group": self.text.replace("group: may-web-tests-${{ inputs.pr_number }}", "group: may-web-tests"),
             "a step summary": self.text.replace('--record-outcome\n', '--record-outcome >> "$GITHUB_STEP_SUMMARY"\n'),
             "inputs in shell": self.text.replace('--source-sha "$MAY_SOURCE_SHA" --record-outcome',
                                                  '--source-sha "${{ inputs.source_sha }}" --record-outcome'),

@@ -1509,7 +1509,7 @@ def android_renders_workflow_problems(text):
     return found
 
 
-ANDROID_RENDERS_PRINT_VALUES = {"word", "int(count)"}
+ANDROID_RENDERS_PRINT_VALUES = {"word", "int(count)", "int(left)"}
 
 
 def android_renders_print_problems(root):
@@ -2026,8 +2026,11 @@ def backend_unit_workflow_problems(text):
             re.findall(r"(?m)^      ([\w-]+):", trigger) != ["pr_number", "source_sha"] or \
             re.findall(r"(?m)^        type: (\w+)$", trigger) != ["string", "string"]:
         found.append(name + "is not dispatched with exactly pr_number and source_sha")
-    if "\nconcurrency:\n  group: may-backend-unit-pr\n" not in text:
-        found.append(name + "does not run one at a time in its own concurrency group")
+    # One run at a time per pull request (16 Dec): one group for every pull request let a second pending dispatch
+    # cancel the first, and kept new heads waiting behind old ones. Each job's Postgres is its own service container.
+    if "\nconcurrency:\n  group: may-backend-unit-pr-${{ inputs.pr_number }}\n  cancel-in-progress: false\n" not in text or \
+            text.count("group:") != 1:
+        found.append(name + "does not run one at a time per pull request in its own concurrency group")
     if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r":\s*write\b", text) or \
             [job_text(text, job).count(JOB_PERMISSIONS) for job in ("admission", "backend", "result")] != [1, 1, 1] or \
             text.count("permissions:") != 4:
@@ -2438,8 +2441,10 @@ def web_tests_workflow_problems(text):
             re.findall(r"(?m)^      ([\w-]+):", trigger) != ["pr_number", "source_sha"] or \
             re.findall(r"(?m)^        type: (\w+)$", trigger) != ["string", "string"]:
         found.append(name + "is not dispatched with exactly pr_number and source_sha")
-    if "\nconcurrency:\n  group: may-web-tests\n" not in text:
-        found.append(name + "does not run one at a time in its own concurrency group")
+    # One run at a time per pull request (16 Dec), as backend-unit-pr.yml.
+    if "\nconcurrency:\n  group: may-web-tests-${{ inputs.pr_number }}\n  cancel-in-progress: false\n" not in text or \
+            text.count("group:") != 1:
+        found.append(name + "does not run one at a time per pull request in its own concurrency group")
     if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r":\s*write\b", text) or \
             [job_text(text, job).count(JOB_PERMISSIONS) for job in ("admission", "web")] != [1, 1] or \
             text.count("permissions:") != 3:

@@ -92,7 +92,7 @@ class RunTests(unittest.TestCase):
         self.assertIn("android/flow-a__phone-light.png", (folder / "README.md").read_text())
         self.assertIn("tests passed, 2 images", (folder / "index.html").read_text())
         self.assertEqual(json.loads((self.root / "may-private" / android_renders.OUTCOME).read_text()),
-                         {"tests": "passed", "images": 2})
+                         {"tests": "passed", "images": 2, "left_out": 0})
 
     def test_nothing_from_may_app_reaches_the_log(self):
         out = self.run_tests(status=1, write={"SecretFlowName/x.png": PNG})
@@ -110,6 +110,28 @@ class RunTests(unittest.TestCase):
         self.assertEqual(out, "May Android renders: tests passed; 1 images\n")
         self.assertEqual([p.name for p in (self.root / android_renders.OUT / FOLDER / "android").iterdir()],
                          ["good.png"])
+
+    def test_renders_past_the_limits_are_left_out_and_counted(self):
+        with patch.object(android_renders, "MAX_PNGS", 2):
+            out = self.run_tests(write={"a.png": PNG, "b.png": PNG, "c.png": PNG, "d.png": PNG})
+        self.assertEqual(out, "May Android renders: tests passed; 2 images\n"
+                              "May Android renders: 2 more left out over the limit\n")
+        folder = self.root / android_renders.OUT / FOLDER
+        self.assertEqual(sorted(p.name for p in (folder / "android").iterdir()), ["a.png", "b.png"])
+        self.assertIn("2 more left out over the limit of 2 images", (folder / "README.md").read_text())
+        self.assertEqual(json.loads((self.root / "may-private" / android_renders.OUTCOME).read_text()),
+                         {"tests": "passed", "images": 2, "left_out": 2})
+
+    def test_renders_past_the_byte_limit_are_left_out_too(self):
+        with patch.object(android_renders, "MAX_PNGS_BYTES", len(PNG) * 3):
+            out = self.run_tests(write={"a.png": PNG, "b.png": PNG, "c.png": PNG, "d.png": PNG})
+        self.assertEqual(out, "May Android renders: tests passed; 3 images\n"
+                              "May Android renders: 1 more left out over the limit\n")
+
+    def test_the_limits_fit_inside_the_publish_jobs_limits(self):
+        self.assertLess(android_renders.MAX_PNGS + 5, publish.MAX_FILES)
+        self.assertLess(android_renders.MAX_PNGS_BYTES + android_renders.MAX_LOG_TAIL + 16 * 2 ** 20, publish.MAX_TOTAL)
+        self.assertLessEqual(android_renders.MAX_PNG, publish.MAX_FILE)
 
     def test_without_the_pinned_jdk_nothing_runs(self):
         with patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}, clear=True), \

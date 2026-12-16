@@ -17,7 +17,8 @@ tests read contracts/, shared/test-vectors/, ios/App and ios/project.yml, and sk
         the step: post does.
   post  (MAY_APP_PR_COMMENT_TOKEN alone, taken out of the environment at once) posts a failed outcome as one comment
         on the pull request, after reading it again and finding it still open at the checked head, unless a comment
-        already carries this head's marker (swift_checks.py's model and calls). A passed outcome posts nothing. It fails the job when the suite failed or did not finish.
+        already carries this head's marker (swift_checks.py's model and calls). A passed outcome posts a short pass comment (16 Dec: with no comment, a passing head looked
+        like a lost run). It fails the job when the suite failed or did not finish.
 
 This repository is public; may-app is private. Nothing derived from may-app (a test name, a message, a path, a compiler
 line) is printed, summarised or uploaded here: every printed line is fixed apart from the pull request number and
@@ -324,6 +325,20 @@ def comment_body(sha, url, outcome, failed, shown=None):
     return body
 
 
+def pass_body(sha, url, outcome):
+    """The short comment posted when the suite passed: the commit, the counts and the run, nothing from the log."""
+    if not SHA.fullmatch(sha or ""):
+        raise IosCoreError("The checked commit is not an exact SHA")
+    lines = ["### May iOS core suite: passed", "",
+             f"`{sha}`: {COMMANDS} on ubuntu-24.04 with the pinned Swift {SWIFT_VERSION}, from may-releases."]
+    counts = outcome["tests"]
+    if counts is not None:
+        lines += ["", f"Executed {counts[0]} tests, with {counts[1]} skipped and {counts[2]} failures."]
+    if url:
+        lines += ["", f"Run: {url}"]
+    return "\n".join(lines) + f"\n\n<!-- {MARKER} head={sha} -->" + FOOTER
+
+
 def post(sha, pr, call_api=github):
     require_step_secrets((COMMENT_TOKEN,))
     # Held in memory alone from here: never in a child's environment, a file, an argument or a printed line.
@@ -337,18 +352,16 @@ def post(sha, pr, call_api=github):
     root = Path(raw).resolve()
     checkout, private = root / "may-source", root / "may-private"
     outcome, failed = read_record(private)
-    if outcome["result"] == "passed":
-        print("May iOS core suite: nothing to post")
-        return 0
+    passed = outcome["result"] == "passed"
     total = failed["total"]
     if not token:
         print("May iOS core suite: MAY_APP_PR_COMMENT_TOKEN is not set in may-native-compile-pr; no comment posted")
-        return 1
+        return 0 if passed else 1
     if len(token) < 20:
         raise IosCoreError("The may-app comment token is malformed (MAY_APP_PR_COMMENT_TOKEN); nothing was posted")
     if head_revision(checkout) != sha:
         raise IosCoreError("The checked checkout is not the dispatched commit; nothing was posted")
-    body = comment_body(sha, run_url(os.environ), outcome, failed)
+    body = pass_body(sha, run_url(os.environ), outcome) if passed else comment_body(sha, run_url(os.environ), outcome, failed)
     if holds(body, token):
         raise IosCoreError("The comment holds a credential; nothing was posted")
     status, pull = call_api("GET", f"/repos/{APP_REPO}/pulls/{number}", None, token)
@@ -360,7 +373,10 @@ def post(sha, pr, call_api=github):
         raise IosCoreError("The pull request is no longer open at the checked head; nothing was posted") from None
     if not post_once(call_api, APP_REPO, number, sha, body, token, MARKER, comment_author(os.environ)):
         print(f"May iOS core result already posted for this head on may-app #{number}; nothing posted again")
-        return 1
+        return 0 if passed else 1
+    if passed:
+        print(f"May iOS core suite passed; the pass posted to may-app #{number}")
+        return 0
     print(f"May iOS core suite failed; {int(total)} failures posted to may-app #{number}")
     return 1
 
