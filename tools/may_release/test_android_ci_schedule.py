@@ -273,11 +273,12 @@ class StepTests(unittest.TestCase):
             f"May Android CI schedule: dispatched the unit suites for may-app #4 at {OTHER}"])
         self.assertNotIn(PRIVATE, out)
 
-    def test_a_busy_unit_lane_reads_no_pull_request_and_dispatches_nothing(self):
+    def test_another_heads_running_unit_run_does_not_stop_the_pick(self):
+        """22 Dec: each pull request has its own concurrency group, so a run of another head no longer stops the pick."""
         app = FakeApp([pull(4, OTHER)], {4: ["android/x"]})
         posted, out = self.steps(runs_page(run(9, THIRD, "in_progress")), app)
-        self.assertEqual((posted, app.paths), ([], []))
-        self.assertIn("nothing to dispatch", out)
+        self.assertEqual([p["inputs"]["pr_number"] for _, _, p in posted], ["4"])
+        self.assertNotIn("nothing to dispatch", out)
 
     def test_nothing_to_run_dispatches_nothing(self):
         posted, out = self.steps(runs_page(run(4, OTHER)), FakeApp([pull(4, OTHER)], {4: ["android/x"]}))

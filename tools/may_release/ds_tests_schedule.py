@@ -10,8 +10,8 @@ The job is split so that no step holds two credentials (static_check.py pins it)
 - admit (no environment): the run is this repository's schedule or a manual dispatch, from main, and may-ds-renders
   keeps its policy (administrator bypass off, main only, no required reviewer).
 - runs (GITHUB_TOKEN alone): reads this repository's ds-tests-pr runs from the last 30 days. Their run-name carries the
-  pull request number and head SHA, so a head with a run in that window is skipped: a head runs once. When a run is
-  queued or running, nothing is dispatched (a second pending run in the same concurrency group would cancel the first).
+  pull request number and head SHA, so a head with a run in that window is skipped: a head runs once. A run of another
+  head never blocks the pick: each pull request has its own concurrency group (#226).
 - pick (MAY_DS_PR_READ_TOKEN alone, held in may-ds-renders): lists may-design-system's open pull requests against
   claude/may-integration and against main, oldest first, keeps those from a may-design-system branch (never a fork)
   updated in the last 14 days, and picks the first head not run in the window.
@@ -203,10 +203,7 @@ def runs_step(now=None, get=control_get):
     busy, tested = recent_runs(token, now or datetime.datetime.now(datetime.timezone.utc), get)
     write_state(RUNS_FILE, {"busy": busy, "tested": sorted([n, s] for n, s in tested)})
     count = len(tested)
-    if busy:
-        print("May DS tests schedule: a design-system test run is queued or running; nothing is picked this time")
-    else:
-        print(f"May DS tests schedule: {int(count)} heads had a design-system test run in the last 30 days")
+    print(f"May DS tests schedule: {int(count)} heads had a design-system test run in the last 30 days")
 
 
 def pick_step(get=ds_get, now=None):
@@ -218,9 +215,8 @@ def pick_step(get=ds_get, now=None):
     runs = read_state(RUNS_FILE)
     if not isinstance(runs, dict) or not isinstance(runs.get("busy"), bool) or not isinstance(runs.get("tested"), list):
         raise ScheduleError("The recent design-system test runs were not recorded")
-    if runs["busy"]:
-        print("May DS tests schedule: a design-system test run is queued or running; nothing picked")
-        return
+    # Each pull request has its own concurrency group (#223, #226), so a run of another head never stops this pick:
+    # a head with a run in the window, running or done, is in tested and is not picked again.
     tested = {(n, s) for n, s in (e for e in runs["tested"] if isinstance(e, list) and len(e) == 2)}
     number, sha, looked = pick(token, tested, get, now)
     if number is None:

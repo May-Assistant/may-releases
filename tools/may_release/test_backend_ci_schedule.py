@@ -188,11 +188,12 @@ class StepTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, out)
         self.assertTrue((Path(self.temp.name) / "may-backend-ci").is_dir(), "its own carried-state folder")
 
-    def test_a_busy_backend_lane_reads_no_pull_request_and_dispatches_nothing(self):
+    def test_another_heads_running_backend_run_does_not_stop_the_pick(self):
+        """22 Dec: each pull request has its own concurrency group, so a run of another head no longer stops the pick."""
         app = FakeApp([pull(4, OTHER, updated=updated())], {4: ["backend/x"]})
         posted, out = self.steps(runs_page(run(9, THIRD, "in_progress")), app)
-        self.assertEqual((posted, app.paths), ([], []))
-        self.assertIn("nothing to dispatch", out)
+        self.assertEqual([p["inputs"]["pr_number"] for _, _, p in posted], ["4"])
+        self.assertNotIn("nothing to dispatch", out)
 
     def test_nothing_to_run_dispatches_nothing(self):
         posted, out = self.steps(runs_page(run(4, OTHER)), FakeApp([pull(4, OTHER, updated=updated())], {4: ["backend/x"]}))
