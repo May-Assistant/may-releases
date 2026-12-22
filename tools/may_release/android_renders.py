@@ -17,6 +17,9 @@ Commands, each a step of the render job, none holding a secret:
   (passed, failed or timeout); a failed run does not fail this step, so the renders that were made are still published.
   Each PNG the tests wrote (a real file, never a link, at most MAX_PNG bytes, a PNG) goes to the run folder's android/,
   its path below the renders folder joined with "__" into one name of FILE's shape; anything else is left out.
+  At most MAX_PNGS renders and MAX_PNGS_BYTES in all are kept, in path order, so the run folder stays inside the publish
+  job's limits (publish.py MAX_FILES, MAX_TOTAL). Renders past either limit are counted: the private pages say how many
+  were left out, and the public log prints that count alone.
 - seal: one tar of the run folder (<may-app short sha>/), encrypted to MAY_RENDERS_RECIPIENT; without it, nothing.
 - verdict: fails the job unless the tests passed and made at least one render.
 """
@@ -45,7 +48,9 @@ SNAPSHOTS, OUT, SEALED = "may-android-renders-snapshots", "may-android-renders-o
 OUTCOME, LOG = "android-renders-result.json", "android-renders.log"
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,140}\.png")
 PNG = b"\x89PNG\r\n\x1a\n"
-MAX_PNG, MAX_PNGS, MAX_LOG_TAIL = 20 * 1024 * 1024, 500, 2 * 1024 * 1024
+MAX_PNG, MAX_PNGS, MAX_LOG_TAIL = 20 * 1024 * 1024, 1900, 2 * 1024 * 1024
+# All the kept PNGs together; with the pages and the log tail, well under publish.py MAX_TOTAL (1 GiB).
+MAX_PNGS_BYTES = 900 * 1024 * 1024
 GRADLE_SECONDS = 50 * 60
 WORDS = ("passed", "failed", "timeout")
 
@@ -78,12 +83,11 @@ def published_name(relative):
 
 
 def collect(snapshots, target):
-    """The tests' PNGs, copied into target under published_name; returns how many."""
+    """The tests' PNGs, copied into target under published_name: (sorted names kept, how many were left out over the
+    limits)."""
     target.mkdir(parents=True, mode=0o700)
-    count, seen = 0, set()
+    count, size, left, seen = 0, 0, 0, set()
     for path in sorted(snapshots.rglob("*.png")) if snapshots.is_dir() else []:
-        if count >= MAX_PNGS:
-            break
         name = published_name(path.relative_to(snapshots))
         try:
             if name is None or name in seen or path.is_symlink() or not path.is_file() or \
@@ -94,15 +98,21 @@ def collect(snapshots, target):
             continue
         if not data.startswith(PNG):
             continue
+        if count >= MAX_PNGS or size + len(data) > MAX_PNGS_BYTES:
+            left += 1
+            continue
         (target / name).write_bytes(data)
         seen.add(name)
         count += 1
-    return sorted(seen)
+        size += len(data)
+    return sorted(seen), left
 
 
-def pages(folder_path, sha, names, word):
+def pages(folder_path, sha, names, word, left=0):
     """index.html and README.md listing the renders (private: may-renders alone)."""
     title = f"May Android renders of {sha}: tests {word}, {len(names)} images"
+    if left:
+        title += f" ({left} more left out over the limit of {MAX_PNGS} images or {MAX_PNGS_BYTES // 2 ** 20} MiB)"
     (folder_path / "README.md").write_text(f"# {title}\n\n" + "".join(
         f"### {name}\n\n![{name}](android/{name})\n\n" for name in names))
     (folder_path / "index.html").write_text(
@@ -140,14 +150,16 @@ def run_tests(sha, run=subprocess.run):
     except subprocess.TimeoutExpired:
         status = None
     word = "timeout" if status is None else "failed" if status else "passed"
-    names = collect(snapshots, out / "android")
-    pages(out, sha, names, word)
+    names, left = collect(snapshots, out / "android")
+    pages(out, sha, names, word, left)
     data = log.read_bytes() if log.is_file() and not log.is_symlink() else b""
     (out / "build.log").write_bytes(data[-MAX_LOG_TAIL:])
-    (private / OUTCOME).write_text(json.dumps({"tests": word, "images": len(names)}))
+    (private / OUTCOME).write_text(json.dumps({"tests": word, "images": len(names), "left_out": left}))
     write_output(word)
     count = len(names)
     print(f"May Android renders: tests {word}; {int(count)} images")
+    if left:
+        print(f"May Android renders: {int(left)} more left out over the limit")
 
 
 def seal(sha):
