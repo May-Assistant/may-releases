@@ -382,6 +382,11 @@ def post(sha, pr, call_api=github):
     try:
         validate_pull_request(pull, number, sha)
     except GateDenial:
+        if passed and gated and isinstance(pull, dict) and isinstance(pull.get("head"), dict) and \
+                (pull.get("state") != "open" or pull["head"].get("sha") != sha):
+            # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
+            print("May iOS compile passed; the pull request is no longer open at the compiled head, so nothing was posted")
+            return 0
         raise CompilePrError("The pull request is no longer open at the compiled head; nothing was posted") from None
     # Only the comment app's own comments are edited or count as posted; without its slug (the PAT fallback), none.
     author = comment_author(os.environ)

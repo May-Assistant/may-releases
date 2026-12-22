@@ -470,6 +470,25 @@ class PostTests(PostCase):
         _, error, _, _ = self.post(call_api=lambda *a: (404, None))
         self.assertIn("could not be read again", error.args[0])
 
+    def test_a_pass_on_a_moved_or_closed_pull_request_posts_nothing_and_still_passes(self):
+        """Run 51004587167 (22 Dec): may-app #2638's compile passed, but the pull request had a newer head by the post."""
+        for name, pull in (("moved", app_pull(head__sha=OTHER)), ("closed", app_pull(state="closed"))):
+            with self.subTest(case=name):
+                self.write("passed")
+                self.calls, self.pull = [], pull
+                value, error, out, _ = self.post()
+                self.assertEqual((value, error), (0, None))
+                self.assertEqual(out, "May iOS compile passed; the pull request is no longer open at the compiled head, so "
+                                 "nothing was posted\n")
+                self.assertEqual([m for m, _, _, _ in self.calls], ["GET"])
+        for name, pull in (("retargeted", app_pull(base__repo__full_name="someone/may-app")),
+                           ("fork", app_pull(head__repo=None))):
+            with self.subTest(case=name):
+                self.write("passed")
+                self.calls, self.pull = [], pull
+                _, error, _, _ = self.post()
+                self.assertEqual(error.args[0], "The pull request is no longer open at the compiled head; nothing was posted")
+
     def test_nothing_is_posted_without_a_record_or_with_another_secret(self):
         """With no record and no native result (native cancelled or skipped) nothing is posted: one fixed line
         (independent review of may-releases #130)."""
