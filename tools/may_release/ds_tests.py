@@ -118,6 +118,11 @@ OPTIONAL = {"web": WEB, "prototype": PROTOTYPE}
 NODE_SECONDS = 20 * 60
 VITEST_TOTAL = re.compile(r"\s*Tests\s+(.*?)\s*\((\d+)\)\s*")
 VITEST_PART = re.compile(r"(\d+) (passed|failed|skipped|todo)")
+# vitest's own summary of each failing test (its default reporter): ` FAIL  file > describe > test`, then the error's
+# first line. Only the private pull request's comment shows them (coordinator, 22 Dec: ds #375's one failing web test
+# had no name).
+VITEST_FAIL = re.compile(r"\s*FAIL\s+(\S.*?)\s*")
+VITEST_RULE = re.compile(r"\s*⎯+.*")
 TITLES = {"swift": f"Swift (`xcodebuild test`, Xcode {XCODE}, {DEVICE} simulator)",
           "android": f"Android (`{GRADLE_TASK}`, JDK 21)",
           "tokens": "Tokens (`generate-tokens.mjs --check`, `generate-agent-marks.mjs --check`, "
@@ -403,6 +408,21 @@ def vitest_counts(text):
     return found
 
 
+def vitest_failures(text, roots):
+    """Each failing test vitest's summary lists, as {name, message}, cleaned as clean() does; at most MAX_FAILURES."""
+    failures, lines = [], [ANSI.sub("", line) for line in text.splitlines()]
+    for at, line in enumerate(lines):
+        match = VITEST_FAIL.fullmatch(line)
+        if not match or len(failures) == MAX_FAILURES:
+            continue
+        message = next((l for l in lines[at + 1:at + 6] if l.strip() and not VITEST_RULE.fullmatch(l)
+                        and not VITEST_FAIL.fullmatch(l)), "")
+        name = clean(match.group(1), roots, MAX_NAME)
+        if name and all(f["name"] != name for f in failures):
+            failures.append({"name": name, "message": clean(message, roots, MAX_MESSAGE)})
+    return failures
+
+
 def run_npm(sha, suite, steps, cwd_of, tool):
     """An npm suite: each step in order (a failed install leaves the rest unrun and failed), vitest's own tests
     counted in place of the test step when it reports them. With no package.json in the suite's folder: skipped."""
@@ -433,10 +453,14 @@ def run_npm(sha, suite, steps, cwd_of, tool):
         testing = argv[-1] == "test"
         done = checked_run(argv, test_log if testing else log, cwd, env, tool)
         if testing:
-            counts = vitest_counts(test_log.read_text(errors="replace")) if test_log.is_file() else None
+            text = test_log.read_text(errors="replace") if test_log.is_file() else ""
+            counts = vitest_counts(text) if text else None
             if counts and (done or counts[1]):
+                named = vitest_failures(text, [str(checkout), str(checkout.resolve()), str(root), str(root.resolve())]) \
+                    if counts[1] else []
                 tests = (counts[0], counts[1], counts[2],
-                         [{"name": name, "message": f"{int(counts[1])} vitest tests failed"}] if counts[1] else [])
+                         named[:counts[1]] or ([{"name": name, "message": f"{int(counts[1])} vitest tests failed"}]
+                                               if counts[1] else []))
                 continue
         checks.append((name, done))
     total, failed, skipped, failures = counted(checks, tests)
