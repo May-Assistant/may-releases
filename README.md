@@ -507,6 +507,20 @@ gh workflow run native-compile-draft.yml -f platform=ios -f source_sha=<reviewed
 - **What it reports:** pass or fail only. The compiler's log stays on the runner, which is deleted with it, because it contains private source.
 - **Pinned by `static_check.py`:** it is iOS-only, on `macos-15`, for Playground, with no JDK and no inert guard (`COMPILE_IOS_LINES`).
 
+### Computer image for staging
+
+`computer-image.yml` builds may-app's computer image at a reviewed may-app main commit and pushes it to the staging registry. It pushes an image and nothing else: no machine starts, stops or changes, and moving staging to the new tag is a separate step outside this repository.
+
+```
+gh workflow run computer-image.yml -f source_sha=<reviewed may-app main SHA> -f repository_name=<registry repository> --repo May-Assistant/may-releases --ref main
+```
+
+- **Environment:** `may-native-compile`, with the same admission and Samuel's review as the native compile. It adds one secret there, `MAY_FLY_COMPUTER_STAGING_TOKEN`: a deploy token for the staging computers' app alone, with an expiry. That token can also manage the app's machines, so only the push step holds it, and no other workflow may name it (`computer_image_key_problems`).
+- **Steps** (`computer_image.py`): `fetch` holds the may-app read key alone and requires the commit to be in main's history. `build` holds no secret and runs may-app's own `computer-vm/build.sh` without `--push`. `push` holds the registry key alone, gives it to `docker login` on stdin, and keeps the login in a folder that it removes when it ends.
+- **What it reports:** the image's tag (version and commit) and digest, or one fixed line for what failed. Build and push output stays on the runner, which is deleted with it.
+- **The registry repository** is a dispatch input read from the event file. The workflow never puts it in an expression, because an `env:` entry is printed in this public log.
+- **Pinned by `static_check.py`:** the trigger, permissions, jobs, steps, commands and env entries (`computer_image_workflow_problems`).
+
 ### iOS compile of a pull request head
 
 `native-compile-pr.yml` gives the iOS lane compile evidence for an **open may-app pull request**, before it merges. It is the same May Playground simulator compile as above. It is a separate workflow, so the release path and `native-compile-draft.yml`, which accept only commits on may-app `main`, are unchanged. It has no signing, no store call and no artifact.

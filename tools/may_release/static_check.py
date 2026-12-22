@@ -22,7 +22,7 @@ PINNED_USES = re.compile(r"(\./\S+|[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}|dock
 # each must be one string literal: never formatted, never from provider or file data.
 PRINTED_ERRORS = {"StoreError", "PlayRefusal", "GateDenial", "VerifyError", "FlowsError", "ReviewError",
                   "DsCompileError", "CompilePrError", "RehearsalError", "UnitTestsError", "UnitPostError",
-                  "BackendTestsError", "BackendPostError", "FeedbackError", "DsTestsError"}
+                  "BackendTestsError", "BackendPostError", "FeedbackError", "DsTestsError", "ImageError"}
 # The one printed error whose message is not a single literal: it adds Play's
 # numeric HTTP status, so that a 403 can be told from a 401 or a 404 in the public
 # log. What is enforced (message_problems):
@@ -922,6 +922,85 @@ def compile_workflow_problems(text):
             re.search(r"(?m)^(    )?env:", text):
         found.append("native-compile-draft.yml: a secret or env entry other than the fetch step's two source-read keys")
     return found
+
+
+# May's staging computer image (computer-image.yml, computer_image.py). It holds a key that can also manage the staging
+# computers' app, in may-native-compile (Samuel's review), so the workflow is pinned: dispatch only, read-only, the gate
+# twice, then fetch, build and push, each with exactly its own env entries, and an always-run cleanup. The push step
+# alone holds the registry key, no other workflow names it, and the build step holds no secret (it runs code from the
+# internet). The registry repository is a dispatch input that the workflow never uses in an expression: an env entry
+# is printed in this public log.
+COMPUTER_IMAGE = "computer-image.yml"
+COMPUTER_IMAGE_KEY = "MAY_FLY_COMPUTER_STAGING_TOKEN"
+COMPUTER_IMAGE_TOOL = "python3 -I -S -B tools/may_release/computer_image.py "
+COMPUTER_IMAGE_CLEANUP = 'rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-private"'
+COMPUTER_IMAGE_SHA = ("MAY_SOURCE_SHA", "${{ inputs.source_sha }}")
+COMPUTER_IMAGE_GATE_ENV = [("GH_TOKEN", "${{ github.token }}"), COMPUTER_IMAGE_SHA]
+# The image job's steps after its checkout: name, command, env entries.
+COMPUTER_IMAGE_STEPS = [
+    ("Recheck protection after reviewer approval", GATE_COMPILE, COMPUTER_IMAGE_GATE_ENV),
+    ("Fetch exact private app quietly", COMPUTER_IMAGE_TOOL + 'fetch --source-sha "$MAY_SOURCE_SHA"',
+     [COMPUTER_IMAGE_SHA, ("MAY_APP_READ_KEY", "${{ secrets.MAY_APP_READ_KEY }}")]),
+    ("Build the image with no credential", COMPUTER_IMAGE_TOOL + 'build --source-sha "$MAY_SOURCE_SHA"',
+     [COMPUTER_IMAGE_SHA]),
+    ("Push the built image with the registry key", COMPUTER_IMAGE_TOOL + "push",
+     [(COMPUTER_IMAGE_KEY, "${{ secrets." + COMPUTER_IMAGE_KEY + " }}")]),
+    ("Remove private source, logs and the registry login", COMPUTER_IMAGE_CLEANUP, []),
+]
+COMPUTER_IMAGE_PRINT_VALUES = {"tag", "digest"}
+COMPUTER_IMAGE_EXIT_CLASSES = {"ImageError"}
+
+
+def computer_image_workflow_problems(text):
+    name, found = COMPUTER_IMAGE + ": ", []
+    if re.findall(r"(?m)^([\w-]+):", text) != ["name", "on", "permissions", "concurrency", "jobs"] or \
+            re.findall(r"(?m)^  ([\w-]+):", text.partition("\non:\n")[2].partition("\npermissions:")[0]) != ["workflow_dispatch"]:
+        found.append(name + "is not exactly a manual dispatch with no workflow-level env or defaults")
+    if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r":\s*write\b", text) or \
+            [job_text(text, job).count(JOB_PERMISSIONS) for job in ("admission", "image")] != [1, 1] or \
+            text.count("permissions:") != 3:
+        found.append(name + "permissions are not exactly read-only (contents, and actions in each job)")
+    image, steps = job_steps(text, "image")
+    if re.findall(r"(?m)^  ([\w-]+):", text.partition("\njobs:\n")[2]) != ["admission", "image"] or \
+            re.findall(r"(?m)^    ([\w-]+):", image) != ["needs", "runs-on", "environment", "timeout-minutes", "permissions"] or \
+            "    needs: admission\n    runs-on: ubuntu-24.04\n" \
+            "    environment: ${{ needs.admission.outputs.environment }}\n    timeout-minutes: 45\n" not in image:
+        found.append(name + "jobs are not exactly admission, then image in the environment admission chose")
+    admission_header, admission = job_steps(text, "admission")
+    if re.findall(r"(?m)^    ([\w-]+):", admission_header) != ["runs-on", "permissions", "outputs"] or len(admission) != 2 or \
+            uses_in(admission[0][1]) != [CHECKOUT] or run_commands(admission[1][1]) != [GATE_COMPILE] or \
+            env_entries("      - " + admission[1][1]) != COMPUTER_IMAGE_GATE_ENV:
+        found.append(name + "admission is not exactly the checkout and the gate")
+    expected = [step[0] for step in COMPUTER_IMAGE_STEPS]
+    if [step[0] for step in steps] != [""] + expected or uses_in(text) != [CHECKOUT, CHECKOUT] or \
+            uses_in(steps[0][1]) != [CHECKOUT]:
+        found.append(name + "steps are not exactly the recheck, fetch, build, push and cleanup")
+    else:
+        for (step, command, env), (_, chunk) in zip(COMPUTER_IMAGE_STEPS, steps[1:]):
+            keys = ["env", "run"] if env else ["if", "run"]
+            if run_commands(chunk) != [command] or env_entries(chunk) != env or \
+                    re.findall(r"(?m)^        ([\w-]+):", chunk) != keys:
+                found.append(name + "step is not exactly its command and env: " + step)
+        if "\n        if: always()\n" not in steps[-1][1]:
+            found.append(name + "the cleanup does not always run")
+    if len(re.findall(r"(?m)^\s+(?:-\s+)?run:", text)) != len(COMPUTER_IMAGE_STEPS) + 1:
+        found.append(name + "runs something other than its pinned commands")
+    if "inputs.repository_name" in text or "github.event" in text or "toJSON" in text:
+        found.append(name + "puts the registry repository in an expression, which this public log would print")
+    return found
+
+
+def computer_image_key_problems(root):
+    """No workflow but computer-image.yml names the registry key, and it names it once."""
+    found = []
+    for path in sorted((root / ".github/workflows").glob("*.y*ml")):
+        if path.read_text().count("secrets." + COMPUTER_IMAGE_KEY) != (path.name == COMPUTER_IMAGE):
+            found.append(f"{path.name}: the computer image's registry key is held outside its push step")
+    return found
+
+
+def computer_image_print_problems(root):
+    return quiet_tool_problems(root, "computer_image.py", COMPUTER_IMAGE_PRINT_VALUES, COMPUTER_IMAGE_EXIT_CLASSES)
 
 
 # Compile of an open may-app pull request head (native-compile-pr.yml): the same iOS-only May Playground compile, in its
@@ -3577,6 +3656,9 @@ def control_problems(root):
     if not ("pull_request:" in check and "permissions:\n  contents: read" in check and "secrets." not in check):
         found.append("control-check.yml is not a read-only, no-secret PR check")
     found += compile_workflow_problems(compile_workflow)
+    found += computer_image_workflow_problems((flows / COMPUTER_IMAGE).read_text())
+    found += computer_image_key_problems(root)
+    found += computer_image_print_problems(root)
     found += compile_pr_workflow_problems((flows / "native-compile-pr.yml").read_text())
     found += review_workflow_problems((flows / "may-app-review.yml").read_text())
     found += ds_review_workflow_problems((flows / "may-ds-review.yml").read_text())

@@ -147,6 +147,9 @@ SECRET_NAMES = (
     # testflight-feedback.yml: the dedicated feedback key (testflight_feedback.py read alone, with MAY_ASC_ISSUER_ID)
     # and the token that lists and files may-app's testflight-feedback issues (known and file alone).
     "MAY_ASC_FEEDBACK_KEY_BASE64", "MAY_APP_ISSUES_TOKEN",
+    # computer-image.yml: the key that pushes May's staging computer image (computer_image.py push alone). It can also
+    # manage that app's machines, so no other step may hold it.
+    "MAY_FLY_COMPUTER_STAGING_TOKEN",
 )
 SOURCE_READ_SECRETS = ("MAY_APP_READ_KEY", "MAY_DS_READ_KEY")
 # Crash reports (PostHog): each platform's build step alone may hold its project key, and
