@@ -74,7 +74,7 @@ class Case(unittest.TestCase):
 
     def record(self, which, **changes):
         value = {"sha": SHA, "suite": which, "ran": True, "passed": True, "total": tool.BASELINES.get(which, 12), "failed": 0,
-                 "skipped": 0, "failures": []}
+                 "skipped": 0, "failures": [], "tail": []}
         value.update(changes)
         (self.private / f"{which}.json").write_text(json.dumps(value))
         return value
@@ -169,6 +169,45 @@ class AndroidTests(Case):
         (self.checkout / tool.REPORTS).mkdir(parents=True)
         with self.assertRaises(DsTestsError):
             self.run_android([("a", "pass")])
+
+    def test_a_stop_before_any_result_carries_the_cleaned_end_of_its_log(self):
+        (self.checkout / "android").mkdir()
+        (self.checkout / "android" / "gradlew").write_text("#!/bin/sh\n")
+        log = self.private / "android.log"
+
+        def tool_run(argv, log_path, cwd=None, env=None, timeout=None):
+            with log_path.open("a") as out:
+                out.write("\n".join([f"line {n}" for n in range(60)] + [
+                    f"\x1b[31mFAILURE: Build failed in {self.checkout}/android/build.gradle.kts\x1b[0m",
+                    "export JAVA_HOME=/opt/jdk", "GRADLE_USER_HOME = /tmp/g", f"See {self.root}/may-ds-gradle/x.log",
+                    "token ghp_" + "a" * 36, ""]))
+            raise subprocess.CalledProcessError(1, argv)
+
+        with patch("ds_tests.pinned_java_home", return_value=self.root / "jdk"), \
+                patch("ds_tests.sdk_home", return_value=self.root / "sdk"):
+            _, out = self.quiet(tool.run_android, SHA, tool_run, lambda home, log, env: None)
+        record = json.loads((self.private / "android.json").read_text())
+        self.assertEqual(out, "May DS tests android: did not run (the build or the tool stopped before a result)\n")
+        self.assertEqual((record["ran"], record["passed"], len(record["tail"])), (False, False, tool.TAIL_LINES))
+        self.assertEqual(record["tail"][-4:-1], ["line 59", "FAILURE: Build failed in android/build.gradle.kts",
+                                                 "See may-ds-gradle/x.log"])
+        self.assertNotIn("ghp_", record["tail"][-1], "a token-shaped string is redacted")
+        joined = "\n".join(record["tail"])
+        for left_out in ("JAVA_HOME", "GRADLE_USER_HOME", "/opt/jdk", str(self.root), "\x1b"):
+            self.assertNotIn(left_out, joined)
+        self.assertNotIn("line", out, "the tail never reaches this public log")
+        log.write_text("")
+
+    def test_a_pass_or_a_listed_failure_carries_no_tail(self):
+        passed = tool.record_of(SHA, "android", True, 3, 0, 0, [], ["x"])
+        failing = tool.record_of(SHA, "android", True, 3, 1, 0, [{"name": "a", "message": ""}], ["x"])
+        self.assertEqual((passed["tail"], failing["tail"]), ([], []))
+
+    def test_the_tail_is_shown_only_in_the_private_comment(self):
+        stopped = tool.record_of(SHA, "android", False, 0, 0, 0, [], ["> Task :components:x FAILED", "``` closes"])
+        body = tool.comment_body(SHA, "", {"android": stopped}, {})
+        self.assertIn("**Last lines of the android log**\n\n````\n> Task :components:x FAILED\n``` closes\n````", body)
+        self.assertIn(f"| {tool.TITLES['android']} | did not run | 0 | 0 | 0 |", body)
 
 
 class NodeCase(Case):
@@ -602,7 +641,7 @@ class SealOpenPostTests(Case):
         self.assertEqual(kept["failures"], failures, "as UTF-8, every listed failure fits")
         big = [{"name": "x", "message": "\U0001F600" * 800}] * tool.MAX_FAILURES
         data = tool.sealed_bytes({"sha": SHA, "suite": "swift", "ran": True, "passed": False, "total": 500,
-                                  "failed": 300, "skipped": 0, "failures": big})
+                                  "failed": 300, "skipped": 0, "failures": big, "tail": []})
         cut = json.loads(data.decode("utf-8"))
         self.assertLessEqual(len(data), tool.MAX_RECORD)
         self.assertTrue(70 < len(cut["failures"]) < tool.MAX_FAILURES, "only as many as must be are dropped")
@@ -610,7 +649,11 @@ class SealOpenPostTests(Case):
 
     def test_a_record_for_another_commit_or_suite_is_refused(self):
         for changes in ({"sha": OTHER}, {"suite": "android"}, {"passed": True, "failed": 1}, {"total": -1},
-                        {"failures": [{"name": "x\ny", "message": ""}], "failed": 1, "passed": False}):
+                        {"failures": [{"name": "x\ny", "message": ""}], "failed": 1, "passed": False},
+                        {"tail": ["a passed suite carries no tail"]}, {"tail": "x"},
+                        {"tail": ["a\nb"], "ran": False, "passed": False, "total": 0},
+                        {"tail": [""], "ran": False, "passed": False, "total": 0},
+                        {"tail": ["x"] * (tool.TAIL_LINES + 1), "ran": False, "passed": False, "total": 0}):
             with self.subTest(changes=changes):
                 self.record("swift", **changes)
                 with self.assertRaises(DsTestsError):

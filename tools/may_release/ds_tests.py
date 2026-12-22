@@ -25,7 +25,8 @@ hands over only that; a fresh post job opens both and posts (the split of may-re
            step is one test, vitest's own tests one each when it reports them. With no web/ yet: skipped, and a pass.
   prototype (ubuntu-24.04, no secret, the pinned Node) `npm --prefix prototype ci` and `npm --prefix prototype test`
            from the checkout (its pretest builds web/ first), counted as web. With no prototype/ yet: skipped, a pass.
-  seal     (the same job, no secret) that suite's record ({sha, suite, ran, passed, total, failed, skipped, failures})
+  seal     (the same job, no secret) that suite's record ({sha, suite, ran, passed, total, failed, skipped, failures,
+           tail: the last lines of its private log, cleaned, when it did not pass and lists no failing test})
            padded to MAX_RECORD and age-encrypted to MAY_RENDERS_RECIPIENT; without the recipient nothing is sealed.
   verdict  (the same job, no secret) fails the job when the suite did not pass, whether or not the post job can post.
   open     (post job, MAY_RENDERS_DECRYPT_KEY alone) decrypts each sealed record after checking the key against the
@@ -84,6 +85,13 @@ SEALED, DOWNLOAD = "may-ds-tests-sealed", "may-ds-tests-download"
 # Every sealed record is padded to MAX_RECORD bytes, so its size says nothing about how many tests failed.
 MAX_RECORD = 262144  # 256 KiB
 MAX_FAILURES, MAX_NAME, MAX_MESSAGE, MAX_COUNT = 100, 200, 240, 1_000_000
+# Android's stops before any result (22 to 24 seconds in, three times on 22 Dec) left nothing to go on: the log stays on
+# the runner. So a suite that did not pass and lists no failing test carries the last TAIL_LINES lines of its private
+# log in its sealed record, each cleaned as clean() does, and only the private pull request's comment shows them
+# (coordinator, 22 Dec). A line that sets or exports a variable is left out, so nothing of the environment goes.
+TAIL_LINES = 40
+ASSIGNMENT = re.compile(r"\s*(?:export\s+|declare\s+-x\s+|setenv\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*=")
+MAX_LOG_BYTES = 256 * 1024
 TEST_SECONDS = 45 * 60
 # The Gradle build is in the design system's android/ folder (settings.gradle.kts there includes :components).
 GRADLE_ROOT = "android"
@@ -132,7 +140,7 @@ def checked_record(data, sha, suite):
     """A suite's record, checked whole; refuses otherwise."""
     count = lambda v: type(v) is int and 0 <= v <= MAX_COUNT
     if not (isinstance(data, dict) and set(data) == {"sha", "suite", "ran", "passed", "total", "failed", "skipped",
-                                                     "failures"} and data["sha"] == sha and data["suite"] == suite and
+                                                     "failures", "tail"} and data["sha"] == sha and data["suite"] == suite and
             type(data["ran"]) is bool and type(data["passed"]) is bool and all(count(data[k]) for k in
                                                                                ("total", "failed", "skipped")) and
             data["failed"] + data["skipped"] <= data["total"] and isinstance(data["failures"], list) and
@@ -140,6 +148,9 @@ def checked_record(data, sha, suite):
             all(isinstance(f, dict) and set(f) == {"name", "message"} and isinstance(f["name"], str) and
                 0 < len(f["name"]) <= MAX_NAME and isinstance(f["message"], str) and len(f["message"]) <= MAX_MESSAGE and
                 "\n" not in f["name"] + f["message"] for f in data["failures"]) and
+            isinstance(data["tail"], list) and len(data["tail"]) <= TAIL_LINES and
+            all(isinstance(line, str) and 0 < len(line) <= MAX_MESSAGE and "\n" not in line for line in data["tail"]) and
+            (not data["tail"] or (not data["passed"] and not data["failures"])) and
             (not data["passed"] or (data["ran"] and data["total"] > 0 and data["failed"] == 0) or absent(data))):
         raise DsTestsError("A suite record is malformed or for another commit; nothing was posted")
     return data
@@ -168,10 +179,26 @@ def write_record(private, record):
     (private / f"{record['suite']}.json").write_text(json.dumps(record))
 
 
-def record_of(sha, suite, ran, total, failed, skipped, failures):
+def record_of(sha, suite, ran, total, failed, skipped, failures, tail=()):
     passed = ran and total > 0 and failed == 0
+    failures = failures[:min(MAX_FAILURES, failed)]
     return checked_record({"sha": sha, "suite": suite, "ran": ran, "passed": passed, "total": total, "failed": failed,
-                           "skipped": skipped, "failures": failures[:min(MAX_FAILURES, failed)]}, sha, suite)
+                           "skipped": skipped, "failures": failures,
+                           "tail": [] if passed or failures else list(tail)[-TAIL_LINES:]}, sha, suite)
+
+
+def log_tail(log, roots):
+    """The last TAIL_LINES non-empty lines of a private log, each cleaned as clean() does, with any line that sets or
+    exports a variable left out; empty when the log is missing or linked."""
+    if log.is_symlink() or not log.is_file():
+        return []
+    with log.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - MAX_LOG_BYTES))
+        text = stream.read().decode("utf-8", errors="replace")
+    lines = [clean(line, roots, MAX_MESSAGE) for line in text.splitlines()
+             if line.strip() and not ASSIGNMENT.match(ANSI.sub("", line))]
+    return [line for line in lines if line][-TAIL_LINES:]
 
 
 # ---- swift ----
@@ -292,7 +319,8 @@ def run_android(sha, tool=quiet, sdk=install_sdk):
             pass
         results = junit_results(reports, [str(checkout), str(checkout.resolve())])
     total, failed, skipped, failures = results or (0, 0, 0, [])
-    record = record_of(sha, "android", results is not None, total, failed, skipped, failures)
+    roots = [str(checkout), str(checkout.resolve()), str(root), str(root.resolve())]
+    record = record_of(sha, "android", results is not None, total, failed, skipped, failures, log_tail(log, roots))
     write_record(private, record)
     report(record)
 
@@ -387,7 +415,7 @@ def run_npm(sha, suite, steps, cwd_of, tool):
     if folder.is_symlink() or not folder.is_dir() or not (folder / "package.json").is_file() or \
             (folder / "package.json").is_symlink():
         record = checked_record({"sha": sha, "suite": suite, "ran": False, "passed": True, "total": 0, "failed": 0,
-                                 "skipped": 0, "failures": []}, sha, suite)
+                                 "skipped": 0, "failures": [], "tail": []}, sha, suite)
         write_record(private, record)
         report(record)
         return
@@ -587,6 +615,9 @@ def comment_body(sha, url, records, results):
             more = int(record["failed"]) - len(record["failures"])
             details += ["", f"**{suite} failing tests**" + (f" (first {len(entries)}; {more} more)" if more else ""),
                         "", fence, *entries, fence]
+        if record["tail"]:
+            fence = fence_for(record["tail"])
+            details += ["", f"**Last lines of the {suite} log**", "", fence, *record["tail"], fence]
     lines += details and [""] + details
     if url:
         lines += ["", f"Run: {url}"]
