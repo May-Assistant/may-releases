@@ -102,9 +102,10 @@ jobs:
           permission-pull-requests: write
       - name: Install the pinned, checksum-verified Node
         run: python3 -I -S -B tools/may_release/toolchain.py node
-      # The desktop input test drives a real X screen under Openbox; without these tools it skips.
-      - name: Install Xvfb, xdotool, x11-utils and Openbox for the real-screen desktop test
-        run: (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox
+      # The desktop tests drive a real X screen: Xvfb or Xorg with its dummy driver, under Openbox, read with xrandr
+      # (22 Dec); without these tools they skip.
+      - name: Install Xvfb, Xorg with its dummy driver, xrandr, xdotool, x11-utils and Openbox for the real-screen desktop tests
+        run: (sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xdotool x11-utils openbox
       - name: Check the pull request head and environment before fetching
         env:
           GH_TOKEN: ${{ github.token }}
