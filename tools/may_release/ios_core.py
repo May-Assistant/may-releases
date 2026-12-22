@@ -370,6 +370,11 @@ def post(sha, pr, call_api=github):
     try:
         validate_pull_request(pull, number, sha)
     except GateDenial:
+        if passed:
+            # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
+            print("May iOS core suite passed; the pull request is no longer open at the checked head, so nothing was "
+                  "posted")
+            return 0
         raise IosCoreError("The pull request is no longer open at the checked head; nothing was posted") from None
     if not post_once(call_api, APP_REPO, number, sha, body, token, MARKER, comment_author(os.environ)):
         print(f"May iOS core result already posted for this head on may-app #{number}; nothing posted again")

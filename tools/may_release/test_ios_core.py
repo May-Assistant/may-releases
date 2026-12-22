@@ -518,6 +518,12 @@ class PostTests(unittest.TestCase):
                          "a pass already posted for this head is not posted again, and still passes")
         self.assertNotIn("POST", [m for m, _, _ in self.calls])
         self.calls = []
+        # Run 50933482591: a pass on a head the pull request has moved past posted nothing and failed the job.
+        self.assertEqual(self.post(self.api(pull(head__sha="b" * 40))),
+                         (0, "May iOS core suite passed; the pull request is no longer open at the checked head, so "
+                             "nothing was posted\n"), "a pass on a head the pull request moved past still passes")
+        self.assertNotIn("POST", [m for m, _, _ in self.calls])
+        self.calls = []
         self.assertEqual(self.post(self.api(), token=None)[0], 0, "a pass without the token still passes")
         self.assertEqual(self.calls, [])
         self.write(*recorded("skipped", [], {"build": "passed", "tests": "passed"}))
