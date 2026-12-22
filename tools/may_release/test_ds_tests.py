@@ -335,9 +335,29 @@ class WebTests(NodeCase):
         self.assertEqual((record["passed"], record["total"], record["failed"]), (False, 13, 3))
         self.assertEqual([f["name"] for f in record["failures"]], ["npm test", "npm run build"])
         self.calls.clear()
+        self.assertEqual(record["failures"][0]["message"], "2 vitest tests failed", "with no FAIL lines, the count")
+        self.calls.clear()
         out, record = self.run_web({"npm test": 1}, summary="no summary\n")
         self.assertEqual((record["passed"], record["total"], record["failed"]), (False, 4, 1))
         self.assertNotIn(MARKER, out)
+
+
+    def test_each_failing_vitest_test_is_named_from_its_summary(self):
+        self.web()
+        summary = (f"\x1b[31m FAIL \x1b[39m src/Toast.test.tsx > Toast > {MARKER} hides\n"
+                   f"AssertionError: expected true to be false at {self.checkout}/web/src/Toast.test.tsx:12\n"
+                   "⎯⎯⎯⎯ [1/2] ⎯⎯⎯⎯\n"
+                   " FAIL  src/Heavy.test.tsx > renders all\n\n"
+                   "Error: Test timed out in 5000ms.\n"
+                   " FAIL  src/Toast.test.tsx > Toast > " + MARKER + " hides\n"
+                   "      Tests  2 failed | 776 passed (778)\n")
+        out, record = self.run_web({"npm test": 1}, summary=summary)
+        self.assertEqual(record["failures"][:2], [
+            {"name": f"src/Toast.test.tsx > Toast > {MARKER} hides",
+             "message": "AssertionError: expected true to be false at web/src/Toast.test.tsx:12"},
+            {"name": "src/Heavy.test.tsx > renders all", "message": "Error: Test timed out in 5000ms."}])
+        self.assertEqual((record["failed"], record["tail"]), (2, []))
+        self.assertNotIn(MARKER, out, "the names never reach this public log")
 
 
 class PrototypeTests(NodeCase):
