@@ -1061,8 +1061,9 @@ def compile_pr_shape_problems(text):
             not re.search("\n" + COMPILE_PR_CONFIG_INPUT + r"\Z", trigger) or text.count("inputs.configuration") != 3:
         found.append(name + ": is not dispatched with exactly pr_number, source_sha and the sandbox input, false by "
                      "default")
-    if "\nconcurrency:\n  group: may-native-compile-pr\n" not in text:
-        found.append(name + ": does not run one at a time in its own concurrency group")
+    if "\nconcurrency:\n  group: may-native-compile-pr-${{ inputs.pr_number }}\n  cancel-in-progress: false\n" not in text or \
+            text.count("group:") != 1:
+        found.append(name + ": does not run one at a time per pull request in its own concurrency group")
     jobs = ("admission", "pull", "native", "swift-checks", "post")
     if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r":\s*write\b", text) or \
             [job_text(text, job).count(JOB_PERMISSIONS) for job in jobs] != [1, 1, 1, 1, 1] or \
@@ -1836,8 +1837,9 @@ def android_unit_workflow_problems(text):
             re.findall(r"(?m)^        type: (\w+)$", trigger) != ["string", "string", "boolean"] or \
             not re.search(UNIT_BREAKDOWN_INPUT, trigger):
         found.append(name + "is not dispatched with exactly pr_number, source_sha and an optional core_breakdown boolean")
-    if "\nconcurrency:\n  group: may-android-unit-pr\n" not in text:
-        found.append(name + "does not run one at a time in its own concurrency group")
+    if "\nconcurrency:\n  group: may-android-unit-pr-${{ inputs.pr_number }}\n  cancel-in-progress: false\n" not in text or \
+            text.count("group:") != 1:
+        found.append(name + "does not run one at a time per pull request in its own concurrency group")
     if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r":\s*write\b", text) or \
             [job_text(text, job).count(JOB_PERMISSIONS) for job in ("admission", "unit")] != [1, 1] or \
             text.count("permissions:") != 3:
@@ -2973,8 +2975,9 @@ def ds_tests_workflow_problems(text):
             re.findall(r"(?m)^      ([\w-]+):", trigger) != ["pr_number", "source_sha"] or \
             re.findall(r"(?m)^        type: (\w+)$", trigger) != ["string", "string"]:
         found.append(name + "is not dispatched with exactly pr_number and source_sha")
-    if "\nconcurrency:\n  group: may-ds-tests\n  cancel-in-progress: false\n" not in text:
-        found.append(name + "does not run one at a time in its own concurrency group, never cancelling a run")
+    if "\nconcurrency:\n  group: may-ds-tests-${{ inputs.pr_number }}\n  cancel-in-progress: false\n" not in text or \
+            text.count("group:") != 1:
+        found.append(name + "does not run one at a time per pull request in its own concurrency group, never cancelling a run")
     if "\npermissions:\n  contents: read\nconcurrency:" not in text or re.search(r"(?m)^\s+[\w-]+:\s*write\b", text) or \
             any(job_text(text, job).count(JOB_PERMISSIONS) != 1 for job in DS_TESTS_JOBS):
         found.append(name + "permissions are not read-only everywhere")
