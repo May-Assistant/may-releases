@@ -78,6 +78,10 @@ SUITES = ("swift", "android", "tokens", "web", "prototype")
 # reached the post job as "abandoned" (coordinator, 3 Nov). Either is infra, in the comment and the status alike.
 NEVER_FINISHED = ("cancelled", "abandoned")
 INFRA = "infra: the job did not finish (no runner was acquired, or it was cancelled)"
+# post --early (the early job): the suites with no Mac posted as soon as they end, Swift still running (coordinator,
+# 22 Dec). post then edits that comment in place with every result.
+PENDING = "pending"
+EARLY = ("swift",)
 RESULT_ENV = {"swift": "MAY_SWIFT_RESULT", "android": "MAY_ANDROID_RESULT", "tokens": "MAY_TOKENS_RESULT",
               "web": "MAY_WEB_RESULT", "prototype": "MAY_PROTOTYPE_RESULT"}
 DERIVED = "may-ds-tests-derived"
@@ -613,13 +617,20 @@ def comment_body(sha, url, records, results):
     """The one comment: both suites' results and counts, each failing test, and a warning when a suite ran fewer tests
     than its baseline. records holds the opened records; results each job's own result, for a suite with none."""
     passed = all((records[s]["passed"] if s in records else results.get(s) == "success") for s in SUITES)
-    lines = [f"### May design-system tests: {'passed' if passed else 'failed'}", "",
+    waiting = [s for s in SUITES if s not in records and results.get(s) == PENDING]
+    failing = any(not records[s]["passed"] if s in records else results.get(s) not in ("success", PENDING)
+                  for s in SUITES)
+    heading = "passed" if passed else "failed" if failing or not waiting else "still running"
+    lines = [f"### May design-system tests: {heading}", "",
              f"At `{sha}`.", "", "| Suite | Result | Tests | Failed | Skipped |", "| --- | --- | --- | --- | --- |"]
     details = []
     for suite in SUITES:
         record = records.get(suite)
         if record is None:
             # Run 41624718553: the Swift job never got a macOS runner and ended "cancelled", which read "no result".
+            if results.get(suite) == PENDING:
+                lines.append(f"| {TITLES[suite]} | still running (this comment is updated when it finishes) | | | |")
+                continue
             state = INFRA if results.get(suite) in NEVER_FINISHED else \
                 {"success": "passed", "failure": "failed"}.get(results.get(suite), "no result")
             lines.append(f"| {TITLES[suite]} | {state} (no detail reached the post job) | | | |")
@@ -648,7 +659,7 @@ def comment_body(sha, url, records, results):
     return "\n".join(lines) + f"\n\n<!-- {MARKER} head={sha} -->" + FOOTER
 
 
-def gathered(sha):
+def gathered(sha, early=False):
     """(records, results, passed, finished): the opened records, each suite job's own result, whether both suites
     passed, and whether either finished at all."""
     private = runner_root() / PRIVATE
@@ -660,7 +671,7 @@ def gathered(sha):
                 records[suite] = checked_record(json.loads(path.read_text()), sha, suite)
             except (OSError, ValueError, RecursionError):
                 raise DsTestsError("A suite record is malformed or for another commit; nothing was posted") from None
-    results = {suite: os.environ.get(RESULT_ENV[suite], "") for suite in SUITES}
+    results = {suite: PENDING if early and suite in EARLY else os.environ.get(RESULT_ENV[suite], "") for suite in SUITES}
     passed = all((records[s]["passed"] if s in records else results[s] == "success") for s in SUITES)
     finished = bool(records) or any(results[s] in ("success", "failure") for s in SUITES)
     return records, results, passed, finished
@@ -738,13 +749,15 @@ def editing(call_api, edit=request):
     return call
 
 
-def post(sha, pr, call_api=github, edit=request):
+def post(sha, pr, call_api=github, edit=request, early=False):
     require_step_secrets((COMMENT_TOKEN,))
     # Held in memory alone from here: never in a child's environment, a file, an argument or a printed line.
     token = os.environ.pop(COMMENT_TOKEN, "")
     exact(sha)
     number = pull_number(pr)
-    records, results, passed, finished = gathered(sha)
+    records, results, passed, finished = gathered(sha, early)
+    if early:
+        return early_post(sha, number, token, records, results, call_api, edit)
     if not finished:
         print("May DS tests: neither suite finished (cancelled or skipped); nothing posted")
         return 1
@@ -781,6 +794,30 @@ def post(sha, pr, call_api=github, edit=request):
     return 0 if passed else 1
 
 
+def early_post(sha, number, token, records, results, call_api, edit):
+    """The suites with no Mac, posted before Swift ends; never fails the run (their verdicts and post do)."""
+    if not records and not any(results[s] in ("success", "failure") for s in SUITES):
+        print("May DS tests: no suite without a Mac finished; nothing posted early")
+        return 0
+    if len(token) < 20:
+        print("May DS tests: no comment token for the early post; the post job posts every result")
+        return 0
+    body = comment_body(sha, run_url(os.environ), records, results)
+    if holds(body, token):
+        raise DsTestsError("The comment holds a credential; nothing was posted")
+    status, pull = call_api("GET", f"/repos/{DS_REPO}/pulls/{number}", None, token)
+    try:
+        if status != 200:
+            raise GateDenial("unread")
+        validate_ds_pull_request(pull, number, sha)
+    except GateDenial:
+        print("May DS tests: the pull request is not open at the tested head; nothing posted early")
+        return 0
+    post_or_update(editing(call_api, edit), DS_REPO, number, sha, body, token, MARKER, comment_author(os.environ))
+    print(f"May DS tests: the finished suites' results are posted early to may-design-system #{number}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("swift", "android", "tokens", "web", "prototype", "seal", "verdict", "open",
@@ -788,6 +825,7 @@ def main():
     parser.add_argument("--ds-sha")
     parser.add_argument("--pr-number")
     parser.add_argument("--suite")
+    parser.add_argument("--early", action="store_true")
     args = parser.parse_args()
     if args.command == "swift":
         return run_swift(args.ds_sha)
@@ -807,7 +845,7 @@ def main():
         return open_records(args.ds_sha)
     if args.command == "status":
         return set_status(args.ds_sha)
-    return post(args.ds_sha, args.pr_number)
+    return post(args.ds_sha, args.pr_number, early=args.early)
 
 
 if __name__ == "__main__":

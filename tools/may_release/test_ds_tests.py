@@ -457,6 +457,60 @@ class StatusTests(Case):
             self.quiet(tool.set_status, SHA, lambda *a: (422, None))
 
 
+class EarlyPostTests(Case):
+    """Coordinator, 22 Dec: the suites with no Mac are posted as soon as they end; Swift is shown still running."""
+
+    def api(self, pull=None):
+        calls = []
+
+        def call(method, path, payload, token):
+            calls.append((method, path, payload))
+            if method == "GET" and path.endswith("/pulls/40"):
+                return 200, pull or ds_pull()
+            if method == "GET":
+                return 200, []
+            return 201, {}
+        return call, calls
+
+    def finished(self, **web):
+        for suite in ("android", "tokens", "prototype"):
+            self.record(suite)
+        self.record("web", **web)
+        os.environ.update({tool.COMMENT_TOKEN: TOKEN, "MAY_SWIFT_RESULT": "failure"})
+
+    def test_the_finished_suites_are_posted_with_swift_still_running_and_never_fail_the_run(self):
+        self.finished(passed=False, failed=1, failures=[{"name": f"src/Toast.test.tsx > {MARKER}", "message": "boom"}])
+        call, calls = self.api()
+        code, out = self.quiet(tool.post, SHA, "40", call, early=True)
+        self.assertEqual((code, out), (0, "May DS tests: the finished suites' results are posted early to "
+                                          "may-design-system #40\n"))
+        body = next(c[2]["body"] for c in calls if c[0] == "POST")
+        self.assertTrue(body.startswith("### May design-system tests: failed\n"))
+        self.assertIn(f"| {tool.TITLES['swift']} | still running (this comment is updated when it finishes) |", body)
+        self.assertIn(f"src/Toast.test.tsx > {MARKER}: boom", body)
+        self.assertNotIn(MARKER, out)
+
+    def test_all_passed_so_far_reads_still_running_and_a_moved_head_posts_nothing(self):
+        self.finished()
+        call, calls = self.api()
+        self.quiet(tool.post, SHA, "40", call, early=True)
+        self.assertTrue(next(c[2]["body"] for c in calls if c[0] == "POST").startswith(
+            "### May design-system tests: still running\n"))
+        os.environ.update({tool.COMMENT_TOKEN: TOKEN})
+        call, calls = self.api(pull=ds_pull(head__sha=OTHER))
+        self.assertEqual(self.quiet(tool.post, SHA, "40", call, early=True),
+                         (0, "May DS tests: the pull request is not open at the tested head; nothing posted early\n"))
+        self.assertNotIn("POST", [c[0] for c in calls])
+
+    def test_nothing_finished_or_no_token_posts_nothing_and_passes(self):
+        os.environ.update({tool.COMMENT_TOKEN: TOKEN})
+        self.assertEqual(self.quiet(tool.post, SHA, "40", lambda *a: self.fail("no call"), early=True),
+                         (0, "May DS tests: no suite without a Mac finished; nothing posted early\n"))
+        self.finished()
+        os.environ[tool.COMMENT_TOKEN] = ""
+        self.assertEqual(self.quiet(tool.post, SHA, "40", lambda *a: self.fail("no call"), early=True)[0], 0)
+
+
 @unittest.skipUnless(HAS_AGE or os.environ.get("CI"), "age and age-keygen are required for the round trip")
 class SealOpenPostTests(Case):
     def setUp(self):
@@ -765,7 +819,7 @@ class ShapeTests(unittest.TestCase):
                          ("    if: ${{ !cancelled() && needs.admission.result == 'success' }}\n", "    if: always()\n"),
                          ("      contents: read\n      actions: read\n    steps:", "      contents: write\n      actions: read\n    steps:"),
                          ("ds_tests.py verdict --suite android", "ds_tests.py verdict --suite swift"),
-                         ("    needs: [admission, swift, android, tokens, web, prototype]\n",
+                         ("    needs: [admission, swift, android, tokens, web, prototype, early]\n",
                           "    needs: [admission, swift, android, tokens, web]\n"),
                          ("          MAY_PROTOTYPE_RESULT: ${{ needs.prototype.result }}\n", ""),
                          ('ds_tests.py prototype --ds-sha "$MAY_DS_SHA"', 'ds_tests.py web --ds-sha "$MAY_DS_SHA"'),

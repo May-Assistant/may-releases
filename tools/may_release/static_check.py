@@ -290,7 +290,7 @@ WORKFLOW_MINTS = {
     "testflight-feedback.yml": {"feedback": ("ci-issues",)},
     # ds-tests-pr.yml splits like native-compile-pr.yml: swift and android run the design system's code and mint
     # nothing; the read token is minted in pull, the comment token in post.
-    "ds-tests-pr.yml": {"pull": ("ci-ds-read",), "post": ("ci-ds-comment", "ci-ds-status")},
+    "ds-tests-pr.yml": {"pull": ("ci-ds-read",), "early": ("ci-ds-comment",), "post": ("ci-ds-comment", "ci-ds-status")},
     "ds-tests-schedule.yml": {"pick": ("ci-ds-read",)},
 }
 FIRST_CHECKOUT = "      - uses: " + CHECKOUT + " # v4\n        with:\n          persist-credentials: false\n"
@@ -312,7 +312,10 @@ COMMENT_SLUG_POSTS = {
     ("android-renders.yml", "publish"): ("ci-comment", "publish.py android-comment "),
     ("ds-swift-compile.yml", "post"): ("ci-ds-comment", "ds_compile.py post "),
     # Coordinator, 3 Nov: a re-run at the same head edits that head's comment, so only this bot's own counts.
-    ("ds-tests-pr.yml", "post"): ("ci-ds-comment", "ds_tests.py post "),
+    ("ds-tests-pr.yml", "post"): ("ci-ds-comment", 'ds_tests.py post --ds-sha "$MAY_DS_SHA" --pr-number "$MAY_DS_PR"\n'),
+    # Coordinator, 22 Dec: the early job posts the suites with no Mac first; post edits that comment in place.
+    ("ds-tests-pr.yml", "early"): ("ci-ds-comment",
+                                   'ds_tests.py post --ds-sha "$MAY_DS_SHA" --pr-number "$MAY_DS_PR" --early\n'),
 }
 
 
@@ -2912,6 +2915,14 @@ def _ds_suite_steps(suite, title, extra, cleanup):
 # each job's result as the post job reads it.
 _DS_SUITES = ("swift", "android", "tokens", "web", "prototype")
 _DS_RESULTS = [(f"MAY_{suite.upper()}_RESULT", f"${{{{ needs.{suite}.result }}}}") for suite in _DS_SUITES]
+# The early job (coordinator, 22 Dec): the suites with no Mac, posted as soon as they end, Swift shown still running.
+_DS_EARLY = tuple(suite for suite in _DS_SUITES if suite != "swift")
+_DS_OPEN = ("Decrypt and check the suite records", None,
+            [_DSI["sha"], ("MAY_RENDERS_RECIPIENT", "${{ vars.MAY_RENDERS_RECIPIENT }}"),
+             ("MAY_RENDERS_DECRYPT_KEY", "${{ secrets.MAY_RENDERS_DECRYPT_KEY }}")],
+            'python3 -I -S -B tools/may_release/ds_tests.py open --ds-sha "$MAY_DS_SHA"')
+_DS_REMOVE_RECORDS = ("Remove the decrypted records", None, [],
+                      'rm -rf -- "$RUNNER_TEMP/may-ds-private" "$RUNNER_TEMP/may-ds-tests-download" "$RUNNER_TEMP/may-tools"')
 _DS_NODE = ("Install the pinned, checksum-verified Node", None, [], "python3 -I -S -B tools/may_release/toolchain.py node")
 _DS_NODE_CLEANUP = ("Remove the design-system checkout, logs, npm cache and the pinned Node",
                     'rm -rf -- "$RUNNER_TEMP/may-ds-source" "$RUNNER_TEMP/may-ds-private" "$RUNNER_TEMP/may-ds-npm" '
@@ -2940,21 +2951,26 @@ DS_TESTS_JOBS = {
     "web": ("ubuntu-24.04", "[admission, pull]", 30, _ds_suite_steps("web", "web", [_DS_NODE], _DS_NODE_CLEANUP)),
     "prototype": ("ubuntu-24.04", "[admission, pull]", 30, _ds_suite_steps("prototype", "prototype", [_DS_NODE],
                                                                            _DS_NODE_CLEANUP)),
-    "post": ("ubuntu-24.04", "[admission, swift, android, tokens, web, prototype]", 10, [
+    "early": ("ubuntu-24.04", "[admission, android, tokens, web, prototype]", 10, [
+        ("Install pinned age", None, [], "python3 -I -S -B tools/may_release/toolchain.py age"),
+        *[("", DOWNLOAD_ARTIFACT, [], None)] * len(_DS_EARLY),
+        _DS_OPEN,
+        ("Post the finished suites' results on the design-system pull request, never in this log", None,
+         [_DSI["sha"], _DSI["pr"], ("MAY_DS_PR_COMMENT_TOKEN", "${{ secrets.MAY_DS_PR_COMMENT_TOKEN }}"),
+          *[r for r in _DS_RESULTS if r[0] != "MAY_SWIFT_RESULT"]],
+         'python3 -I -S -B tools/may_release/ds_tests.py post --ds-sha "$MAY_DS_SHA" --pr-number "$MAY_DS_PR" --early'),
+        _DS_REMOVE_RECORDS]),
+    "post": ("ubuntu-24.04", "[admission, swift, android, tokens, web, prototype, early]", 10, [
         ("Install pinned age", None, [], "python3 -I -S -B tools/may_release/toolchain.py age"),
         *[("", DOWNLOAD_ARTIFACT, [], None)] * len(_DS_SUITES),
-        ("Decrypt and check the suite records", None,
-         [_DSI["sha"], ("MAY_RENDERS_RECIPIENT", "${{ vars.MAY_RENDERS_RECIPIENT }}"),
-          ("MAY_RENDERS_DECRYPT_KEY", "${{ secrets.MAY_RENDERS_DECRYPT_KEY }}")],
-         'python3 -I -S -B tools/may_release/ds_tests.py open --ds-sha "$MAY_DS_SHA"'),
+        _DS_OPEN,
         ("Set the may-ds-tests commit status on the design-system head, with counts alone", None,
          [_DSI["sha"], ("MAY_DS_STATUS_TOKEN", "${{ secrets.MAY_DS_STATUS_TOKEN }}"), *_DS_RESULTS],
          'python3 -I -S -B tools/may_release/ds_tests.py status --ds-sha "$MAY_DS_SHA"'),
         ("Post every suite's result on the design-system pull request, never in this log", None,
          [_DSI["sha"], _DSI["pr"], ("MAY_DS_PR_COMMENT_TOKEN", "${{ secrets.MAY_DS_PR_COMMENT_TOKEN }}"), *_DS_RESULTS],
          'python3 -I -S -B tools/may_release/ds_tests.py post --ds-sha "$MAY_DS_SHA" --pr-number "$MAY_DS_PR"'),
-        ("Remove the decrypted records", None, [],
-         'rm -rf -- "$RUNNER_TEMP/may-ds-private" "$RUNNER_TEMP/may-ds-tests-download" "$RUNNER_TEMP/may-tools"')]),
+        _DS_REMOVE_RECORDS]),
 }
 DS_TESTS_PRINT_VALUES = {"suite", "verdict", "total", "failed", "skipped", "len(found)", "number", "state",
                          "'passed' if passed else 'failed'"}
@@ -2982,7 +2998,7 @@ def ds_tests_workflow_problems(text):
             any(job_text(text, job).count(JOB_PERMISSIONS) != 1 for job in DS_TESTS_JOBS):
         found.append(name + "permissions are not read-only everywhere")
     if re.findall(r"(?m)^  ([\w-]+):", text.partition("\njobs:\n")[2]) != list(DS_TESTS_JOBS):
-        found.append(name + "jobs are not exactly admission, pull, swift, android, tokens, web, prototype and post")
+        found.append(name + "jobs are not exactly admission, pull, swift, android, tokens, web, prototype, early and post")
     for job, (runner, needs, timeout, expected) in DS_TESTS_JOBS.items():
         header, steps = job_steps(text, job)
         body = job_text(text, job)
@@ -2994,8 +3010,9 @@ def ds_tests_workflow_problems(text):
                 (job == "admission" and re.search(r"(?m)^    environment:", header)):
             found.append(name + f"job {job}'s runner, needs, timeout or environment is not as pinned")
         condition = "    if: ${{ !cancelled() && needs.admission.result == 'success' }}\n"
-        if (job == "post") != (condition in header) or re.search(r"(?m)^    if:", header.replace(condition, "")):
-            found.append(name + f"job {job} runs on a condition other than post's (every suite finished)")
+        if (job in ("early", "post")) != (condition in header) or \
+                re.search(r"(?m)^    if:", header.replace(condition, "")):
+            found.append(name + f"job {job} runs on a condition other than post's (its suites finished)")
         if not steps or uses_in(steps[0][1]) != [CHECKOUT] or "persist-credentials: false" not in steps[0][1]:
             found.append(name + f"job {job} does not start with the pinned checkout, without credentials")
             continue
@@ -3015,10 +3032,13 @@ def ds_tests_workflow_problems(text):
                 f"          path: ${{{{ runner.temp }}}}/may-ds-tests-sealed/{suite}.age\n" not in upload or \
                 "          retention-days: 1\n" not in upload or "          if-no-files-found: ignore\n" not in upload:
             found.append(name + f"{suite}'s upload is not its sealed record alone, kept one day")
-    downloads = [c for s, c in job_steps(text, "post")[1] if DOWNLOAD_ARTIFACT in c]
-    if [bool(re.search(rf"name: may-ds-tests-{s}-\$\{{\{{ github.run_attempt \}}\}}\n.*may-ds-tests-download/{s}\n",
-                       c, re.S)) for s, c in zip(_DS_SUITES, downloads)] != [True] * len(_DS_SUITES) or \
-            text.count(UPLOAD_ARTIFACT) != len(_DS_SUITES) or text.count(DOWNLOAD_ARTIFACT) != len(_DS_SUITES):
+    for job, suites in (("early", _DS_EARLY), ("post", _DS_SUITES)):
+        downloads = [c for s, c in job_steps(text, job)[1] if DOWNLOAD_ARTIFACT in c]
+        if len(downloads) != len(suites) or [bool(re.search(
+                rf"name: may-ds-tests-{s}-\$\{{\{{ github.run_attempt \}}\}}\n.*may-ds-tests-download/{s}\n", c, re.S))
+                for s, c in zip(suites, downloads)] != [True] * len(suites):
+            found.append(name + f"{job} does not download exactly the suites' sealed records")
+    if text.count(UPLOAD_ARTIFACT) != len(_DS_SUITES) or text.count(DOWNLOAD_ARTIFACT) != len(_DS_SUITES) + len(_DS_EARLY):
         found.append(name + "post does not download exactly the suites' sealed records")
     if secrets_in(text) != {"MAY_DS_PR_READ_TOKEN", "MAY_DS_READ_KEY", "MAY_RENDERS_DECRYPT_KEY", "MAY_DS_PR_COMMENT_TOKEN",
                             "MAY_DS_STATUS_TOKEN"} \
