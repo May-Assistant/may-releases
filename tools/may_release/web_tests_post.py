@@ -191,12 +191,20 @@ def post(sha, pr, call_api=github):
     status, pull = call_api("GET", f"/repos/{APP_REPO}/pulls/{number}", None, token)
     if status != 200:
         raise WebPostError("The may-app pull request could not be read again; nothing was posted")
+    web_preview = isinstance(pull, dict) and isinstance(pull.get("base"), dict) and \
+        pull["base"].get("ref") == "codex/may-web-preview"
     try:
-        web_preview = isinstance(pull, dict) and isinstance(pull.get("base"), dict) and \
-            pull["base"].get("ref") == "codex/may-web-preview"
         validate_web_preview_route("compile-pr", web_preview, os.environ.get("GITHUB_WORKFLOW_REF"))
+    except GateDenial:
+        raise WebPostError("The pull request is no longer open at the tested head; nothing was posted") from None
+    try:
         validate_pull_request(pull, number, sha, web_preview=web_preview)
     except GateDenial:
+        if passed and isinstance(pull, dict) and isinstance(pull.get("head"), dict) and \
+                (pull.get("state") != "open" or pull["head"].get("sha") != sha):
+            # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
+            print("May web checks passed; the pull request is no longer open at the tested head, so nothing was posted")
+            return 0
         raise WebPostError("The pull request is no longer open at the tested head; nothing was posted") from None
     if not post_once(call_api, APP_REPO, number, sha, body, token, MARKER):
         print(f"May web checks' result already posted for this head on may-app #{number}; nothing posted again")

@@ -490,7 +490,15 @@ class SealOpenPostTests(Case):
             self.record(suite)
         os.environ.update({tool.COMMENT_TOKEN: TOKEN})
         call, calls = self.api(pull=ds_pull(head__sha=OTHER))
-        with self.assertRaises(DsTestsError):
+        # Run 50946571006 (22 Dec): every suite passed, but the pull request had a newer head by the post.
+        self.assertEqual(self.quiet(tool.post, SHA, "40", call),
+                         (0, "May DS tests passed; the pull request is no longer open at the tested head, so nothing "
+                             "was posted\n"))
+        self.assertNotIn("POST", [c[0] for c in calls])
+        self.record("swift", passed=False, failed=1)
+        os.environ.update({tool.COMMENT_TOKEN: TOKEN})
+        call, calls = self.api(pull=ds_pull(head__sha=OTHER))
+        with self.assertRaises(DsTestsError, msg="a failure on a moved head still fails"):
             self.quiet(tool.post, SHA, "40", call)
 
     BOT = "may-ci[bot]"

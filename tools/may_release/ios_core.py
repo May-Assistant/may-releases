@@ -370,7 +370,8 @@ def post(sha, pr, call_api=github):
     try:
         validate_pull_request(pull, number, sha)
     except GateDenial:
-        if passed:
+        if passed and isinstance(pull, dict) and isinstance(pull.get("head"), dict) and \
+                (pull.get("state") != "open" or pull["head"].get("sha") != sha):
             # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
             print("May iOS core suite passed; the pull request is no longer open at the checked head, so nothing was "
                   "posted")
