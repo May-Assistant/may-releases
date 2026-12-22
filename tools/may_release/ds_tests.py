@@ -707,6 +707,11 @@ def post(sha, pr, call_api=github, edit=request):
     try:
         validate_ds_pull_request(pull, number, sha)
     except GateDenial:
+        if passed and isinstance(pull, dict) and isinstance(pull.get("head"), dict) and \
+                (pull.get("state") != "open" or pull["head"].get("sha") != sha):
+            # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
+            print("May DS tests passed; the pull request is no longer open at the tested head, so nothing was posted")
+            return 0
         raise DsTestsError("The pull request is no longer open at the tested head; nothing was posted") from None
     done = post_or_update(editing(call_api, edit), DS_REPO, number, sha, body, token, MARKER,
                           comment_author(os.environ))

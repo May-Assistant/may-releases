@@ -233,6 +233,22 @@ class PostTests(unittest.TestCase):
                     self.post(self.api(pull_answer=answer))
                 self.assertEqual(self.posted(), [])
 
+    def test_a_pass_on_a_moved_or_closed_pull_request_posts_nothing_and_still_passes(self):
+        """Run 50946129503 (22 Dec): every check passed, but the pull request had a newer head by the post."""
+        self.write(*recorded("passed", []))
+        for case, answer in (("moved", pull(head={"sha": OTHER, "ref": "f", "repo": {"full_name": "May-Assistant/may-app"}})),
+                             ("closed", pull(state="closed"))):
+            with self.subTest(case=case):
+                self.calls = []
+                code, out = self.post(self.api(pull_answer=answer))
+                self.assertEqual((code, out), (0, "May backend checks passed; the pull request is no longer open at the tested head, so "
+                                                  "nothing was posted\n"))
+                self.assertEqual(self.posted(), [])
+        self.calls = []
+        with self.assertRaises(BackendPostError, msg="a fork is still refused, pass or not"):
+            self.post(self.api(pull_answer=pull(head={"sha": SHA, "ref": "f", "repo": {"full_name": "someone/may-app"}})))
+        self.assertEqual(self.posted(), [])
+
     def test_a_body_holding_the_token_is_never_posted(self):
         outcome, failed = recorded(tails={"install": ["x " + TOKEN]})
         self.write(outcome, failed)

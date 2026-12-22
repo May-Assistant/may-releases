@@ -181,6 +181,11 @@ def post(sha, pr, call_api=github):
     try:
         validate_pull_request(pull, number, sha)
     except GateDenial:
+        if passed and isinstance(pull, dict) and isinstance(pull.get("head"), dict) and \
+                (pull.get("state") != "open" or pull["head"].get("sha") != sha):
+            # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
+            print("May Android unit suites passed; the pull request is no longer open at the tested head, so nothing was posted")
+            return 0
         raise UnitPostError("The pull request is no longer open at the tested head; nothing was posted") from None
     if not post_once(call_api, APP_REPO, number, sha, body, token, MARKER):
         print(f"May Android unit suites' result already posted for this head on may-app #{number}; nothing posted again")
