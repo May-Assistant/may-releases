@@ -923,7 +923,10 @@ def act(name, args, config):
     # failure (the harness's, never May's: the judge reports it infra) and the agent is told to stop.
     rest = untyped(args["text"], focused_text(xml, raw=True), landed)
     if rest:
-        status, _ = adb(config, "shell", "input", "text", rest.replace(" ", "%s"))
+        # Coordinator, 23 Dec (run 51313459281's browser row): the one fast retry of a long rest was cut again, at the
+        # same place. The rest is typed again word by word instead, each word read back settled before the next, and
+        # it stops at the first word that does not land, so nothing is ever doubled.
+        status = retype(config, args["text"], rest)
         xml = settled_dump(config, args["text"])
         landed = None if status or xml is None else focused_text(xml)
         if landed is None or untyped(args["text"], focused_text(xml, raw=True), landed):
@@ -932,6 +935,24 @@ def act(name, args, config):
             return True, [{"type": "text", "text": f"The text did not land whole, even typed again: the field {shown}. "
                                                    "Do not send it; call done now with outcome blocked"}]
     return False, [{"type": "text", "text": f"Done. The focused field now reads: {landed!r}"}]
+
+
+def retype(config, text, rest):
+    """Types rest, the end of text that did not land, word by word (chunks): each word is sent, then the field is read
+    until it settles on the text so far; a word that does not land stops it. True only when the device refused a send."""
+    done = text[:len(text) - len(rest)]
+    for chunk in chunks(rest):
+        status, _ = adb(config, "shell", "input", "text", chunk.replace(" ", "%s"))
+        if status:
+            return True
+        done += chunk
+        xml = settled_dump(config, done)
+        field = None if xml is None else focused_text(xml, raw=True)
+        # The whole text is in (a late frame may bring more than this word), or this word did not land: either way
+        # nothing more is sent, and the caller reads the field once more and decides.
+        if field is None or not untyped(text, field, "") or untyped(done, field, ""):
+            return False
+    return False
 
 
 # M and the coordinator, 6 Nov (run 42244126293's push-open: "did not land whole", yet the judge saw the exact message

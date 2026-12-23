@@ -974,7 +974,7 @@ class ServerTruthTests(unittest.TestCase):
         self.assertEqual(list(rows)[-2:], ["chat-open-from-card", "onboarding"], "onboarding still runs last")
         listed = json.loads(device_tests.SCENARIOS.read_text())
         for change in ({"fresh": False}, {"platforms": ["android", "ios"]}, {"truth": [{"get": "/v1/inbox"}]},
-                       {"card": "yes"}, {"chat": True}, {"goal": card["goal"].replace("Book the dentist", "Pay")}):
+                       {"card": "yes"}, {"chat": True}, {"goal": card["goal"].replace("tap the Chat tab", "tap the Tasks tab")}):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "scenarios.json"
                 path.write_text(json.dumps([dict(row, **change) if row["id"] == card["id"] else row for row in listed]))
@@ -1720,7 +1720,31 @@ class DeviceServerTests(unittest.TestCase):
         self.assertFalse(failed)
         self.assertEqual(content[0]["text"], f"Done. The focused field now reads: {typed!r}")
         inputs = [argv[-1] for argv in self.adb if argv[-3:-1] == ["input", "text"]]
-        self.assertEqual(inputs, [typed.replace(" ", "%s"), "ices,%stag%sqa-1-a-poll"], "only what did not land, once")
+        # Only what did not land, once, word by word (23 Dec), and no more once the field holds the whole text.
+        self.assertEqual(inputs, [typed.replace(" ", "%s"), "ices,"])
+        self.assertNotIn("typing_failed", self.config)
+
+    def test_the_retry_types_the_rest_word_by_word_and_reads_the_field_after_each(self):
+        """Coordinator, 23 Dec (run 51313459281's browser row): one fast retry of a long rest was cut again at the
+        same place, so the rest is typed word by word, each read back settled before the next."""
+        typed = "qa-1-a-browser Open the Wikipedia page about Lagos in your browser"
+        landed = ["qa-1-a-browser Open the Wikipedia p"]
+
+        def run(argv, capture_output, stdin, timeout):
+            self.adb.append(argv)
+            if argv[-3:-1] == ["input", "text"] and len(self.adb) > 1:
+                landed.append(argv[-1].replace("%s", " "))
+            if "uiautomator" in argv:
+                return subprocess.CompletedProcess(argv, 0, b'<hierarchy><node text="' + "".join(landed).encode() +
+                                                   b'" focused="true" bounds="[0,0][9,9]"/></hierarchy>', b"")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+        with patch("device_mcp.subprocess.run", side_effect=run), patch("device_mcp.time.sleep"):
+            failed, content = device_mcp.call("type", {"text": typed}, self.config)
+        self.assertFalse(failed)
+        inputs = [argv[-1] for argv in self.adb if argv[-3:-1] == ["input", "text"]]
+        self.assertEqual(inputs, [typed.replace(" ", "%s"), "age", "%sabout", "%sLagos", "%sin", "%syour", "%sbrowser"])
+        self.assertEqual(content[0]["text"], f"Done. The focused field now reads: {typed!r}")
         self.assertNotIn("typing_failed", self.config)
 
     def test_a_text_still_cut_after_its_one_retry_is_a_typing_failure_the_judge_calls_infra(self):
@@ -1731,6 +1755,7 @@ class DeviceServerTests(unittest.TestCase):
         self.assertEqual(content[0]["text"], "The text did not land whole, even typed again: the field reads "
                                              "'Ask me about a snack, with three choices, t'. Do not send it; call done "
                                              "now with outcome blocked")
+        # One retry alone: the first retyped word ("ices,") does not land, so nothing after it is sent.
         self.assertEqual(len([argv for argv in self.adb if argv[-3:-1] == ["input", "text"]]), 2, "one retry alone")
         self.assertIs(self.config.get("typing_failed"), True)
         with open(self.config["result"]) as stream:

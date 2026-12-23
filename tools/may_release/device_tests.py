@@ -112,14 +112,16 @@ OTHER_CHATS = "Chats named for the other platform (Android or iOS) are also list
 # so no truth, delivery code or question card ever counts it or May's reply to it (run_messages starts at the tag).
 FIRST_MESSAGE = "This chat is for an automated device test. Reply with the word ready."
 AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
-# N, 30 Oct (Samuel's "May chat is blank until I scroll", iOS): a row with "card": true opens May's chat from a For you
-# card. Before its app starts, staging gets a line from it in May's own chat (CARD_LINE, so the chat has a message to
+# N, 30 Oct (Samuel's "May chat is blank until I scroll", iOS): a row with "card": true opens May's chat (from a For you
+# card until 23 Dec; from the Chat tab since). Before its app starts, staging gets a line from it in May's own chat (CARD_LINE, so the chat has a message to
 # show) and a For you card linked to that chat (POST /v1/auth/test-session/for-you, a suggestion: fresh accounts alone).
 # Its device server counts the messages the chat shows at each read (device_mcp MAY_DEVICE_LOOK) and the first read
 # decides: a message on screen passes; none, and one only after the agent's small scroll, is LOOK_SCROLLED; none at all
 # is LOOK_EMPTY; no read of the chat is LOOK_UNREAD, never a pass. Its goal says CARD_GOAL.
 CARD_LINE = "{tag} line for the device test. Reply with the word ready."
-CARD_GOAL = "Tap the card titled Book the dentist {tag}"
+# Coordinator, 23 Dec (run 51300504590): For you became Tasks, where the card is a suggested task whose page has no chat;
+# May's chat, which the card was linked to, now opens from the Chat tab.
+CARD_GOAL = "tap the Chat tab in the bottom bar"
 CARD_PATH = "/v1/auth/test-session/for-you"
 NO_LINE = "skipped: staging did not take the scenario's line in May's chat"
 NO_CARD = "skipped: staging did not seed the scenario's For you card"
