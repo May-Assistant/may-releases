@@ -168,7 +168,8 @@ class MintMutationTests(unittest.TestCase):
                          {("native-compile-pr.yml", "post"), ("native-compile-pr.yml", "swift-checks"),
                           ("ios-core-pr.yml", "core"), ("native-compile-pr.yml", "core"), ("ios-renders.yml", "publish"),
                           ("android-renders.yml", "publish"), ("ds-swift-compile.yml", "post"), ("ds-tests-pr.yml", "post"),
-                          ("ds-tests-pr.yml", "early")},
+                          ("ds-tests-pr.yml", "early"), ("android-unit-pr.yml", "unit"), ("web-tests-pr.yml", "web"),
+                          ("backend-unit-pr.yml", "backend")},
                          "every post that dedupes on its head's marker")
         for (name, job), (step_id, run) in static_check.COMMENT_SLUG_POSTS.items():
             with self.subTest(workflow=name, job=job):

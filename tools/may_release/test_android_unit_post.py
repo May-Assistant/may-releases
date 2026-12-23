@@ -25,6 +25,8 @@ TOKEN = "github_pat_" + "D" * 50
 WORKFLOW = ".github/workflows/android-unit-pr.yml"
 PULLS = "/repos/May-Assistant/may-app/pulls/42"
 COMMENTS = "/repos/May-Assistant/may-app/issues/42/comments"
+EDITS = "/repos/May-Assistant/may-app/issues/comments/"
+BOT = {"type": "Bot", "login": "may-ci[bot]"}
 SECRET_TEXT = "PRIVATE-ASSERTION-TEXT-91f3"
 
 
@@ -340,11 +342,14 @@ class PostTests(unittest.TestCase):
                 return 200, list(comments)
             if method == "POST" and path == COMMENTS:
                 return 201, {}
+            if method == "PATCH" and path.startswith(EDITS):
+                return 200, {}
             raise AssertionError("unexpected call " + method + " " + path)
         return call
 
     def post(self, call, token=TOKEN, extra=None):
-        environ = {"RUNNER_TEMP": str(self.root), "PATH": os.environ.get("PATH", ""), "GITHUB_RUN_ID": "9"}
+        environ = {"RUNNER_TEMP": str(self.root), "PATH": os.environ.get("PATH", ""), "GITHUB_RUN_ID": "9",
+                   "MAY_CI_APP_SLUG": "may-ci"}
         if token is not None:
             environ["MAY_APP_PR_COMMENT_TOKEN"] = token
         environ.update(extra or {})
@@ -396,11 +401,28 @@ class PostTests(unittest.TestCase):
         outcome["suites"]["production"] = None
         self.assertIn("| production | did not run | – | – |", tool.summary_lines(outcome, failed))
 
-    def test_a_head_already_reported_is_not_posted_again(self):
-        code, out = self.post(self.api(comments=[{"body": f"x <!-- may-android-unit-pr head={SHA} -->"}]))
+    def test_a_rerun_edits_its_heads_earlier_comment_in_place(self):
+        """Coordinator, 23 Dec: a re-run's result replaces the head's earlier one, so a pass is not left showing a
+        failure; only the comment app's own comment is edited, and one already reading the result is left alone."""
+        earlier = {"id": 7, "body": f"x <!-- {tool.MARKER} head={SHA} -->", "user": BOT}
+        code, out = self.post(self.api(comments=[earlier]))
         self.assertEqual(code, 1)
         self.assertEqual(self.posted(), [])
+        [(method, path, payload)] = [c for c in self.calls if c[0] == "PATCH"]
+        self.assertEqual(path, EDITS + "7")
+        self.assertIn(f"<!-- {tool.MARKER} head={SHA} -->", payload["body"])
+        self.assertIn("May Android unit suites: this head's comment on may-app #42 is updated with this run's result", out)
+        self.calls = []
+        code, out = self.post(self.api(comments=[dict(earlier, body=payload["body"])]))
+        self.assertEqual(code, 1)
         self.assertIn("already posted", out)
+        self.assertEqual([c[0] for c in self.calls if c[0] != "GET"], [], "a comment already reading this result stays")
+        # Review of may-releases #137: a person's or another app's comment quoting the marker is never edited.
+        for user in ({"type": "User", "login": "may-ci[bot]"}, {"type": "Bot", "login": "x[bot]"}, {"login": "x"}):
+            with self.subTest(user=user):
+                self.calls = []
+                self.post(self.api(comments=[dict(earlier, user=user)]))
+                self.assertEqual((len(self.posted()), [c for c in self.calls if c[0] == "PATCH"]), (1, []))
 
     def test_a_moved_closed_or_forked_pull_request_gets_nothing(self):
         for case, answer in (("moved", pull(head={"sha": OTHER, "ref": "f", "repo": {"full_name": "May-Assistant/may-app"}})),

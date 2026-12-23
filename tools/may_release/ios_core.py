@@ -38,8 +38,8 @@ import time
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from android_unit import clean
-from compile_pr_errors import CompilePrError, github
-from ds_compile import DsCompileError, MAX_BODY, SHA, comment_author, fence_for, post_once, run_url
+from compile_pr_errors import CompilePrError, github, listed_only
+from ds_compile import DsCompileError, MAX_BODY, SHA, comment_author, fence_for, post_or_update, run_url
 from gate import APP_REPO, GateDenial, pull_number, validate_pull_request
 from prepare import PrepareError, head_revision
 from review_mcp import FOOTER, holds
@@ -377,9 +377,14 @@ def post(sha, pr, call_api=github):
                   "posted")
             return 0
         raise IosCoreError("The pull request is no longer open at the checked head; nothing was posted") from None
-    if not post_once(call_api, APP_REPO, number, sha, body, token, MARKER, comment_author(os.environ)):
+    # A re-run at the same head edits that head's earlier comment, so its newest result shows; only the comment app's
+    # own comments are edited or count as posted, and without its slug (the PAT fallback) none do.
+    done = post_or_update(listed_only(call_api), APP_REPO, number, sha, body, token, MARKER, comment_author(os.environ))
+    if done == "same":
         print(f"May iOS core result already posted for this head on may-app #{number}; nothing posted again")
         return 0 if passed else 1
+    if done == "updated":
+        print(f"May iOS core: this head's comment on may-app #{number} is updated with this run's result")
     if passed:
         print(f"May iOS core suite passed; the pass posted to may-app #{number}")
         return 0

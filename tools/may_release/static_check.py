@@ -311,6 +311,10 @@ COMMENT_SLUG_POSTS = {
     ("ios-renders.yml", "publish"): ("ci-comment", "publish.py comment "),
     ("android-renders.yml", "publish"): ("ci-comment", "publish.py android-comment "),
     ("ds-swift-compile.yml", "post"): ("ci-ds-comment", "ds_compile.py post "),
+    # Coordinator, 23 Dec: a re-run's pass edits the failed comment of its head, so only this bot's own counts.
+    ("android-unit-pr.yml", "unit"): ("ci-comment", "android_unit_post.py "),
+    ("web-tests-pr.yml", "web"): ("ci-comment", "web_tests_post.py "),
+    ("backend-unit-pr.yml", "backend"): ("ci-comment", "backend_unit_post.py "),
     # Coordinator, 3 Nov: a re-run at the same head edits that head's comment, so only this bot's own counts.
     ("ds-tests-pr.yml", "post"): ("ci-ds-comment", 'ds_tests.py post --ds-sha "$MAY_DS_SHA" --pr-number "$MAY_DS_PR"\n'),
     # Coordinator, 22 Dec: the early job posts the suites with no Mac first; post edits that comment in place.

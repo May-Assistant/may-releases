@@ -22,6 +22,8 @@ SHA = "a" * 40
 TOKEN = "ghp_" + "t" * 36
 PULLS = "/repos/May-Assistant/may-app/pulls/42"
 COMMENTS = "/repos/May-Assistant/may-app/issues/42/comments"
+EDITS = "/repos/May-Assistant/may-app/issues/comments/"
+BOT = {"type": "Bot", "login": "may-ci[bot]"}
 WORKFLOW = ".github/workflows/native-compile-pr.yml"
 FAILING = '''import unittest
 class Inits(unittest.TestCase):
@@ -229,6 +231,8 @@ class PostTests(unittest.TestCase):
                 return 200, list(comments)
             if method == "POST" and path == COMMENTS:
                 return 201, {}
+            if method == "PATCH" and path.startswith(EDITS):
+                return 200, {}
             raise AssertionError("unexpected call " + method + " " + path)
         return call
 
@@ -279,22 +283,33 @@ class PostTests(unittest.TestCase):
         self.assertIn("MAY_APP_PR_COMMENT_TOKEN is not set", out)
         self.assertEqual(self.calls, [])
 
-    def test_a_moved_head_or_an_earlier_post_posts_nothing(self):
+    def test_a_moved_head_posts_nothing(self):
         with self.assertRaises(tool.SwiftChecksError):
             self.post(self.api(pull(head__sha="b" * 40)))
         self.assertEqual(self.posted(), [])
+
+    def test_a_rerun_edits_its_heads_earlier_comment_in_place(self):
+        """Coordinator, 23 Dec: a re-run's result replaces the head's earlier one, so a pass is not left showing a
+        failure; only the comment app's own comment is edited, and one already reading the result is left alone."""
+        earlier = {"id": 7, "body": f"x <!-- {tool.MARKER} head={SHA} -->", "user": BOT}
+        code, out = self.post(self.api(comments=[earlier]))
+        self.assertEqual(code, 1)
+        self.assertEqual(self.posted(), [])
+        [(method, path, payload)] = [c for c in self.calls if c[0] == "PATCH"]
+        self.assertEqual(path, EDITS + "7")
+        self.assertIn(f"<!-- {tool.MARKER} head={SHA} -->", payload["body"])
+        self.assertIn("May Swift checks: this head's comment on may-app #42 is updated with this run's result", out)
         self.calls = []
-        earlier = [{"body": f"x <!-- {tool.MARKER} head={SHA} -->", "user": {"type": "Bot", "login": "may-ci[bot]"}}]
-        code, out = self.post(self.api(comments=earlier))
+        code, out = self.post(self.api(comments=[dict(earlier, body=payload["body"])]))
         self.assertEqual(code, 1)
         self.assertIn("already posted", out)
-        self.assertEqual(self.posted(), [])
-        # Review of may-releases #137: a person's or another app's comment quoting the marker is not this post.
+        self.assertEqual([c[0] for c in self.calls if c[0] != "GET"], [], "a comment already reading this result stays")
+        # Review of may-releases #137: a person's or another app's comment quoting the marker is never edited.
         for user in ({"type": "User", "login": "may-ci[bot]"}, {"type": "Bot", "login": "x[bot]"}, {"login": "x"}):
             with self.subTest(user=user):
                 self.calls = []
-                self.post(self.api(comments=[dict(earlier[0], user=user)]))
-                self.assertEqual(len(self.posted()), 1)
+                self.post(self.api(comments=[dict(earlier, user=user)]))
+                self.assertEqual((len(self.posted()), [c for c in self.calls if c[0] == "PATCH"]), (1, []))
 
     def test_a_malformed_record_is_refused(self):
         for outcome, failed in (({"result": "maybe", "problems": 0}, {"failures": [], "total": 0}),

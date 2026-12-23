@@ -25,8 +25,8 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from backend_unit import (FAILURES, MAX_FAILURES, MAX_MESSAGE, MAX_NAME, OUTCOME, SHARD_ONCE, SHARDS, STAGES, TAIL_LINES,
                           VERDICTS, BackendTestsError, shard_number)
-from compile_pr_errors import CompilePrError, github
-from ds_compile import DsCompileError, MAX_BODY, SHA, fence_for, post_once, run_url
+from compile_pr_errors import CompilePrError, github, listed_only
+from ds_compile import DsCompileError, MAX_BODY, SHA, comment_author, fence_for, post_or_update, run_url
 from gate import APP_REPO, GateDenial, pull_number, validate_pull_request
 from prepare import PrepareError, head_revision
 from review_mcp import FOOTER, holds
@@ -240,9 +240,14 @@ def post(sha, pr, call_api=github, shard=None):
             print("May backend checks passed; the pull request is no longer open at the tested head, so nothing was posted")
             return 0
         raise BackendPostError("The pull request is no longer open at the tested head; nothing was posted") from None
-    if not post_once(call_api, APP_REPO, number, sha, body, token, marker(shard)):
+    # A re-run at the same head edits that head's earlier comment, so its newest result shows; only the comment app's
+    # own comments are edited or count as posted, and without its slug (the PAT fallback) none do.
+    done = post_or_update(listed_only(call_api), APP_REPO, number, sha, body, token, marker(shard), comment_author(os.environ))
+    if done == "same":
         print(f"May backend checks' result already posted for this head on may-app #{number}; nothing posted again")
         return 0 if passed else 1
+    if done == "updated":
+        print(f"May backend checks: this head's comment on may-app #{number} is updated with this run's result")
     if passed:
         print(f"May backend checks passed; result posted to may-app #{number}")
         return 0
