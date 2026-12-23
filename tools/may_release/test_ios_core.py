@@ -443,9 +443,25 @@ class ParseTests(unittest.TestCase):
         entries, _ = tool.failing_tests(swift_testing, roots)
         self.assertEqual(entries[0], {"test": "chips()", "at": "ios/MayCore/Sources/MayCore/Chip.swift:9",
                                       "message": "Precondition failed"})
-        entries, _ = tool.failing_tests("error: Exited with signal code 11\n", roots)
-        self.assertEqual(entries[0], {"test": None, "at": "swift test",
-                                      "message": "The tests stopped with signal 11 before a summary"})
+        entries, _ = tool.failing_tests("◇ Test run started.\nerror: Exited with signal code 11\n", roots)
+        self.assertEqual(entries[0], {"test": None, "at": "swift test", "message":
+                                      "The tests stopped with signal 11 before a summary, with no frame in MayCore"},
+                         "Swift Testing's own 'Test run started' is not a test")
+        backtrace = ("◇ Test run started.\n◇ Test parsesChips() started.\n◇ Test opensSheet() started.\n"
+                     "💣 Program crashed: Aborted at 0x00007f1e2c\nThread 2 crashed:\n"
+                     "0      0x00007f1e2c in __pthread_kill_implementation at /build/glibc/nptl/pthread_kill.c:44\n"
+                     "3 [ra] 0x00005b91 in Swift._assertionFailure() + 260 in libswiftCore.so at "
+                     "/home/build/swift/stdlib/public/core/AssertCommon.swift:144:13\n"
+                     "5 [ra] 0x00005c01 closure #1 in ChipParser.parse(_:) + 88 in MayCorePackageTests.xctest at "
+                     "/r/may-source/ios/MayCore/Sources/MayCore/ChipParser.swift:57:21\n"
+                     "6 [ra] 0x00005c55 ChipTests.parsesChips() + 40 in MayCorePackageTests.xctest at "
+                     "/r/may-source/ios/MayCore/Tests/MayCoreTests/ChipTests.swift:12:5\n"
+                     "error: Exited with unexpected signal code 6\n")
+        entries, _ = tool.failing_tests(backtrace, roots)
+        self.assertEqual(entries[0], {"test": "opensSheet()", "at": "ios/MayCore/Sources/MayCore/ChipParser.swift:57",
+                                      "message": "Program crashed: Aborted in closure #1 in ChipParser.parse(_:) "
+                                                 "(1 other tests were also running)"},
+                         "the first frame in the checkout, not the runtime's")
         self.assertEqual(tool.failing_tests("Build complete!\n", roots), ([], 0), "no crash, nothing invented")
         plain, _ = tool.failing_tests(failing(Path("/r/may-source")), roots)
         self.assertTrue(all(e["at"] != "swift test" for e in plain), "real failure lines win over a crash")

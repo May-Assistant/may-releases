@@ -84,6 +84,10 @@ XCTEST_SUMMARY = re.compile(r"Executed ([0-9]{1,7}) tests?, with (?:([0-9]{1,7})
 # (or Precondition failed, Assertion failed), and `swift test` the signal. The last test that started and did not finish
 # is the one that crashed: XCTest's `Test Case 'Suite.testName' started` or Swift Testing's `◇ Test name() started.`
 CRASH = re.compile(r"(?:.*?: )?(.+?\.swift):([0-9]{1,7}): (Fatal error|Precondition failed|Assertion failed)(?:: (.*))?")
+# Swift's backtracer on Linux: `💣 Program crashed: Aborted at 0x…`, then frames such as
+# `5 0x… closure #1 in FooTests.testBar() + 12 in MayCoreTests at /path/FooTests.swift:42:9`.
+PROGRAM_CRASHED = re.compile(r"💣 Program crashed: (.+?)(?: at 0x[0-9a-f]+)?")
+FRAME = re.compile(r"[0-9]{1,4}\s+(?:\[[a-z]+\]\s+)?(?:0x[0-9a-f]+\s+)?(.+?) in \S+ at (/\S+?\.swift):([0-9]{1,7})(?::[0-9]{1,7})?")
 SIGNAL = re.compile(r"error: Exited with (?:unexpected )?signal code ([0-9]{1,3})")
 XCTEST_STARTED = re.compile(r"Test Case '(?:-\[)?([\w. ]+?)\]?' started(?: at .*)?\.?")
 XCTEST_ENDED = re.compile(r"Test Case '(?:-\[)?([\w. ]+?)\]?' (?:passed|failed|skipped)\b.*")
@@ -156,12 +160,12 @@ def failing_tests(text, roots):
 def crashed(text, roots):
     """A crash that ended the tests before any failure line: [{test, message, at}] for its Fatal error (or the signal
     alone), naming the last test that started and did not end, or [] when the log shows neither."""
-    running, crash, signal = [], None, None
+    running, crash, signal, crashed_with, frame = [], None, None, None, None
     for line in text.splitlines():
         line = line.strip()
         for started, ended in ((XCTEST_STARTED, XCTEST_ENDED), (TESTING_STARTED, TESTING_ENDED)):
             match = started.fullmatch(line)
-            if match:
+            if match and match.group(1).strip() != "run":
                 running.append(match.group(1).strip())
             match = ended.fullmatch(line)
             if match and match.group(1).strip() in running:
@@ -172,17 +176,32 @@ def crashed(text, roots):
         match = SIGNAL.search(line)
         if match:
             signal = int(match.group(1))
-    if crash is None and signal is None:
+        match = PROGRAM_CRASHED.fullmatch(line)
+        if match and crashed_with is None:
+            crashed_with = match.group(1)
+        match = FRAME.fullmatch(line)
+        if match and frame is None and crashed_with is not None and \
+                any(match.group(2).startswith(root.rstrip("/") + "/") for root in roots):
+            frame = match
+    if crash is None and signal is None and crashed_with is None:
         return []
     test = clean(running[-1], roots, MAX_NAME) if running else None
+    others = f" ({len(running) - 1} other tests were also running)" if len(running) > 1 else ""
+    if crash is None and frame is not None:
+        func = re.sub(r" \+ [0-9]+$", "", frame.group(1))
+        words = f"Program crashed: {crashed_with or 'signal ' + str(signal)} in {func}{others}"
+        return [{"test": test, "message": clean(words, roots, MAX_MESSAGE),
+                 "at": clean(f"{frame.group(2)}:{int(frame.group(3))}", roots, MAX_NAME)}]
     if crash is not None:
         words = crash.group(3) + (f": {crash.group(4)}" if crash.group(4) else "")
         if signal is not None:
             words += f" (the tests stopped with signal {signal})"
+        words += others
         return [{"test": test, "message": clean(words, roots, MAX_MESSAGE),
                  "at": clean(f"{crash.group(1)}:{int(crash.group(2))}", roots, MAX_NAME)}]
-    return [{"test": test, "message": f"The tests stopped with signal {signal} before a summary",
-             "at": "swift test"}]
+    how = f"crashed ({crashed_with})" if crashed_with else f"stopped with signal {signal}"
+    return [{"test": test, "message": clean(f"The tests {how} before a summary, with no frame in MayCore{others}",
+                                            roots, MAX_MESSAGE), "at": "swift test"}]
 
 
 def swift(argv):
