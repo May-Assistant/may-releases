@@ -883,7 +883,7 @@ def act(name, args, config):
     if name == "wait" and ints["seconds"] is not None and 1 <= ints["seconds"] <= 30:
         time.sleep(ints["seconds"])
         return False, [{"type": "text", "text": "Waited"}]
-    if name == "rotate" and args.get("orientation") not in ORIENTATIONS:
+    if name == "rotate" and not (isinstance(args.get("orientation"), str) and args["orientation"] in ORIENTATIONS):
         return True, [{"type": "text", "text": "orientation is portrait or landscape"}]
     if ios:
         return ios_act(name, args, ints, config)

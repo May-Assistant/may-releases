@@ -1665,9 +1665,10 @@ class DeviceServerTests(unittest.TestCase):
         self.call("rotate", orientation="portrait")
         self.assertEqual(self.adb[-1][-1], "0")
         before = len(self.adb)
-        failed, content = self.call("rotate", orientation="sideways; reboot")
-        self.assertTrue(failed)
-        self.assertEqual(content, [{"type": "text", "text": "orientation is portrait or landscape"}])
+        for bad in ("sideways; reboot", ["landscape"], {"a": 1}, 1, None):
+            failed, content = self.call("rotate", orientation=bad)
+            self.assertTrue(failed, bad)
+            self.assertEqual(content, [{"type": "text", "text": "orientation is portrait or landscape"}])
         self.assertEqual(len(self.adb), before, "nothing reaches the device")
 
     def test_tools_act_on_the_configured_emulator_alone(self):

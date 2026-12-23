@@ -211,6 +211,11 @@ class ScenarioTests(unittest.TestCase):
         it, never in all or the nightly run."""
         self.assertNotIn("browser", [row["id"] for row in device_tests.scenarios()])
         self.assertNotIn("browser", [row["id"] for row in device_tests.scenarios("all", "ios")])
+        # The judge and the run's report read every row a run could have, this one too (review of #235).
+        for platform in ("android", "ios"):
+            self.assertIn("browser", [row["id"] for row in device_tests.scenarios("all", platform, on_request=True)])
+        import publish
+        self.assertIn("browser", publish.scenario_titles())
         for platform in ("android", "ios"):
             row = device_tests.scenarios("browser", platform)[0]
             self.assertEqual((row["on_request"], row["chat"], row["outward"], row["truth"]),
