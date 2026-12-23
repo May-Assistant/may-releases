@@ -2042,8 +2042,8 @@ BACKEND_CLEANUP = ('rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-design
 # them. Pinned whole (BACKEND_APT_STEP): exactly this name and run, with no env, secret, `with`, condition or other key.
 # The update may fail on a list the runner image adds (packages.microsoft.com answered 403 on 15 Dec and failed a shard):
 # Ubuntu's own lists still update, and the install fails loudly if a package is really missing.
-BACKEND_APT_NAME = "Install Xvfb, xdotool, x11-utils and Openbox for the real-screen desktop test"
-BACKEND_APT = "(sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xdotool x11-utils openbox"
+BACKEND_APT_NAME = "Install Xvfb, Xorg with its dummy driver, xrandr, xdotool, x11-utils and Openbox for the real-screen desktop tests"
+BACKEND_APT = "(sudo apt-get update || true) && sudo apt-get install -y --no-install-recommends xvfb xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils xdotool x11-utils openbox"
 BACKEND_APT_STEP = "name: " + BACKEND_APT_NAME + "\n        run: " + BACKEND_APT + "\n"
 BACKEND_RUNS = [GATE_COMPILE_PR, BACKEND_NODE, BACKEND_APT, GATE_CHECK_PULL, PREPARE_ANDROID_PR, BACKEND_RUN, BACKEND_POST,
                 BACKEND_LOG_GUARD, BACKEND_CLEANUP]
