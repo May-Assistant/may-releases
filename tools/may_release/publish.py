@@ -626,7 +626,7 @@ def device_pages(run, reports, note):
 
 def scenario_titles():
     return {row["id"]: row["title"] for platform in DEVICES for row in
-            device_tests.scenarios("all", platform) + device_tests.smoke_rows(platform)}
+            device_tests.scenarios("all", platform, on_request=True) + device_tests.smoke_rows(platform)}
 
 
 def open_device():

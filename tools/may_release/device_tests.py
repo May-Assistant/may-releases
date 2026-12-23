@@ -338,8 +338,9 @@ def failure_line(error):
     print(f"May device tests failed at {stage} ({detail})")
 
 
-def scenarios(selection="all", platform="android"):
-    """SCENARIOS, checked, for one platform; "all" (every scenario but the smoke one) or a comma-separated list of
+def scenarios(selection="all", platform="android", on_request=False):
+    """SCENARIOS, checked, for one platform; "all" (every scenario but the smoke one, and but the rows that run only when
+    named, unless on_request: the judge and the report read every row a run could have) or a comma-separated list of
     ids."""
     try:
         rows = json.loads(SCENARIOS.read_text())
@@ -375,6 +376,7 @@ def scenarios(selection="all", platform="android"):
                 and isinstance(row.get("title"), str) and
                 isinstance(row.get("platforms"), list) and set(row["platforms"]) <= set(PLATFORMS) and
                 isinstance(row.get("outward"), bool) and isinstance(row.get("fresh", False), bool) and
+                isinstance(row.get("on_request", False), bool) and
                 ("steps" not in row or driver == "agent" and type(row["steps"]) is int and
                  device_mcp.MAX_ACTIONS < row["steps"] <= device_mcp.MOST_ACTIONS) and
                 ("seconds" not in row or driver == "agent" and type(row["seconds"]) is int and
@@ -393,7 +395,8 @@ def scenarios(selection="all", platform="android"):
     if wanted is not None and not set(wanted) <= ids:
         raise DeviceTestsError("A selected scenario is not in the scenario list")
     return [row for row in checked if platform in row["platforms"] and
-            (row["id"] in wanted if wanted is not None else row["driver"] != SMOKE)]
+            (row["id"] in wanted if wanted is not None else
+             row["driver"] != SMOKE and (on_request or not row.get("on_request")))]
 
 
 def run_folder(source):
@@ -2477,10 +2480,10 @@ def judge_scenarios(judged_by=device_agent.judge, platform="android"):
     except (OSError, ValueError):
         stored = {}
     records = stored.get("agents", {}) if isinstance(stored, dict) else {}
-    goals = {row["id"]: row["goal"] for row in scenarios("all", platform) if row["driver"] == "agent"}
-    rows = {row["id"]: row for row in scenarios("all", platform)}
-    sending = {row["id"] for row in scenarios("all", platform) if sends_messages(row)}
-    looking = {row["id"] for row in scenarios("all", platform) if row.get("card")}
+    goals = {row["id"]: row["goal"] for row in scenarios("all", platform, on_request=True) if row["driver"] == "agent"}
+    rows = {row["id"]: row for row in scenarios("all", platform, on_request=True)}
+    sending = {row["id"] for row in scenarios("all", platform, on_request=True) if sends_messages(row)}
+    looking = {row["id"] for row in scenarios("all", platform, on_request=True) if row.get("card")}
     goals.update((row["id"], row["goal"]) for row in smoke_rows(platform))
     pending = [entry for entry in report["scenarios"] if entry.get("reason") == NOT_JUDGED and entry["id"] in records]
     token = model = None
