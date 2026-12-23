@@ -1657,6 +1657,19 @@ class DeviceServerTests(unittest.TestCase):
         with patch("device_mcp.subprocess.run", side_effect=run), patch("device_mcp.time.sleep"):
             return device_mcp.call(name, args, self.config)
 
+    def test_rotate_turns_the_emulator_with_auto_rotate_off(self):
+        self.assertEqual(self.call("rotate", orientation="landscape"), (False, [{"type": "text", "text": "Done"}]))
+        self.assertEqual(self.adb[-2:], [
+            ["/sdk/adb", "-s", "emulator-5554", "shell", "settings", "put", "system", "accelerometer_rotation", "0"],
+            ["/sdk/adb", "-s", "emulator-5554", "shell", "settings", "put", "system", "user_rotation", "1"]])
+        self.call("rotate", orientation="portrait")
+        self.assertEqual(self.adb[-1][-1], "0")
+        before = len(self.adb)
+        failed, content = self.call("rotate", orientation="sideways; reboot")
+        self.assertTrue(failed)
+        self.assertEqual(content, [{"type": "text", "text": "orientation is portrait or landscape"}])
+        self.assertEqual(len(self.adb), before, "nothing reaches the device")
+
     def test_tools_act_on_the_configured_emulator_alone(self):
         self.assertEqual(self.call("tap", x=540, y=1200), (False, [{"type": "text", "text": "Done"}]))
         self.assertEqual(self.adb[-1], ["/sdk/adb", "-s", "emulator-5554", "shell", "input", "tap", "540", "1200"])
@@ -2001,7 +2014,7 @@ class DeviceServerTests(unittest.TestCase):
         self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "x")
         self.assertEqual([tool["name"] for tool in replies[1]["result"]["tools"]],
-                         ["screenshot", "hierarchy", "tap", "type", "swipe", "back", "wait", "done"])
+                         ["screenshot", "hierarchy", "tap", "type", "swipe", "back", "rotate", "wait", "done"])
         self.assertTrue(replies[2]["result"]["isError"])
         self.assertEqual(replies[3]["error"]["code"], -32601)
 
@@ -2168,6 +2181,12 @@ class IosDeviceServerTests(unittest.TestCase):
 
         with patch("device_mcp.subprocess.run", side_effect=run):
             return device_mcp.call(name, args, self.config)
+
+    def test_rotate_is_maestros_set_orientation_on_the_simulator(self):
+        self.assertFalse(self.call("rotate", orientation="landscape")[0])
+        self.assertEqual(self.flows[-1], "appId: io.github.mayassistant.may.playground\n---\n- setOrientation: LANDSCAPE_LEFT\n")
+        self.assertFalse(self.call("rotate", orientation="portrait")[0])
+        self.assertEqual(self.flows[-1].splitlines()[-1], "- setOrientation: PORTRAIT")
 
     def test_two_refused_acts_in_a_row_stop_the_agent_blocked(self):
         """Run 40203481816: every iOS act after the first refusal was refused too, 90 s each (coordinator, 25 Oct). Run

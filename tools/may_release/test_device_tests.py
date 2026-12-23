@@ -205,6 +205,24 @@ class ScenarioTests(unittest.TestCase):
         with self.assertRaises(DeviceTestsError):
             device_tests.scenarios("sign-in,unknown")
 
+    def test_the_browser_row_runs_only_when_named(self):
+        """Coordinator, 23 Dec: May's browser on phones with a real page (Samuel had seen only a drawn sample). Each run
+        is a browser task on staging, whose $5 a day all of staging shares, so the row runs only when a dispatch names
+        it, never in all or the nightly run."""
+        self.assertNotIn("browser", [row["id"] for row in device_tests.scenarios()])
+        self.assertNotIn("browser", [row["id"] for row in device_tests.scenarios("all", "ios")])
+        for platform in ("android", "ios"):
+            row = device_tests.scenarios("browser", platform)[0]
+            self.assertEqual((row["on_request"], row["chat"], row["outward"], row["truth"]),
+                             (True, True, False, [{"delivery": "succeeded"}]))
+            for words in ("Take control", "type Abuja", "Tap Done", "Rotate the phone to landscape",
+                          "rotate it back to portrait", "a full screen view"):
+                self.assertIn(words, row["goal"])
+            typed = re.findall(r"(?:this message|type): (.+?\.) (?:When|Then|Instead)", row["goal"])
+            self.assertEqual(len(typed), 1)
+            self.assertTrue(device_tests.device_mcp.TEXT.fullmatch(typed[0].replace("{tag}", "qa-40123018291")))
+            self.assertNotIn("http", row["goal"], "a public page by name: the message can't hold a slash")
+
     def test_chat_notes_and_sign_out_carry_server_truth(self):
         """Coordinator, 25 Oct: chat's delivery, notes' tagged task with its note, sign-out's session refused."""
         rows = {row["id"]: row for row in device_tests.scenarios()}

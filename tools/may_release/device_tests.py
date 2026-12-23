@@ -375,6 +375,7 @@ def scenarios(selection="all", platform="android"):
                 and isinstance(row.get("title"), str) and
                 isinstance(row.get("platforms"), list) and set(row["platforms"]) <= set(PLATFORMS) and
                 isinstance(row.get("outward"), bool) and isinstance(row.get("fresh", False), bool) and
+                isinstance(row.get("on_request", False), bool) and
                 ("steps" not in row or driver == "agent" and type(row["steps"]) is int and
                  device_mcp.MAX_ACTIONS < row["steps"] <= device_mcp.MOST_ACTIONS) and
                 ("seconds" not in row or driver == "agent" and type(row["seconds"]) is int and
@@ -393,7 +394,7 @@ def scenarios(selection="all", platform="android"):
     if wanted is not None and not set(wanted) <= ids:
         raise DeviceTestsError("A selected scenario is not in the scenario list")
     return [row for row in checked if platform in row["platforms"] and
-            (row["id"] in wanted if wanted is not None else row["driver"] != SMOKE)]
+            (row["id"] in wanted if wanted is not None else row["driver"] != SMOKE and not row.get("on_request"))]
 
 
 def run_folder(source):

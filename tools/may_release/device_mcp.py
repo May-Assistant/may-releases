@@ -95,6 +95,9 @@ def kept_lines(data, token):
             for line in lines if not SECRET_LINE.search(line) and not (secret and secret in line)]
     return b"".join(kept), len(lines) - len(kept)
 COORD = {"type": "integer", "minimum": 0, "maximum": 4000}
+# rotate (coordinator, 23 Dec: the browser on phones in landscape): Android's user_rotation with auto-rotate off, iOS's
+# Maestro setOrientation; each orientation to (Android rotation, Maestro orientation).
+ORIENTATIONS = {"portrait": ("0", "PORTRAIT"), "landscape": ("1", "LANDSCAPE_LEFT")}
 TOOLS = [
     {"name": "screenshot", "description": "A PNG screenshot of the emulator's screen (1080 x 2400 pixels)",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -112,6 +115,10 @@ TOOLS = [
          "x1": COORD, "y1": COORD, "x2": COORD, "y2": COORD,
          "ms": {"type": "integer", "minimum": 50, "maximum": 3000}}}},
     {"name": "back", "description": "Press the Android back button", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "rotate", "description": ("Turn the phone to portrait or landscape (its screen and screenshots turn with it; "
+                                       "turn it back to portrait before you finish)"),
+     "inputSchema": {"type": "object", "required": ["orientation"], "properties": {
+         "orientation": {"type": "string", "enum": ["portrait", "landscape"]}}}},
     {"name": "wait", "description": "Wait for the app (a reply, a load) up to 30 seconds",
      "inputSchema": {"type": "object", "required": ["seconds"], "properties": {
          "seconds": {"type": "integer", "minimum": 1, "maximum": 30}}}},
@@ -876,8 +883,16 @@ def act(name, args, config):
     if name == "wait" and ints["seconds"] is not None and 1 <= ints["seconds"] <= 30:
         time.sleep(ints["seconds"])
         return False, [{"type": "text", "text": "Waited"}]
+    if name == "rotate" and args.get("orientation") not in ORIENTATIONS:
+        return True, [{"type": "text", "text": "orientation is portrait or landscape"}]
     if ios:
         return ios_act(name, args, ints, config)
+    if name == "rotate":
+        status, _ = adb(config, "shell", "settings", "put", "system", "accelerometer_rotation", "0")
+        if not status:
+            status, _ = adb(config, "shell", "settings", "put", "system", "user_rotation",
+                            ORIENTATIONS[args["orientation"]][0])
+        return bool(status), [{"type": "text", "text": "Done" if not status else "The device did not take it"}]
     if name == "tap" and ints["x"] is not None and ints["y"] is not None:
         argv = ["shell", "input", "tap", str(ints["x"]), str(ints["y"])]
     elif name == "type" and isinstance(args.get("text"), str) and TEXT.fullmatch(args["text"]):
@@ -1003,6 +1018,8 @@ def ios_act(name, args, ints, config):
                    f'    end: "{points(config, ints["x2"], ints["y2"])}"\n    duration: {ints["ms"] or 300}{settle}')
     elif name == "back":
         command = f'- swipe:\n    start: "1%,50%"\n    end: "80%,50%"\n    duration: 300{settle}'
+    elif name == "rotate":
+        command = f'- setOrientation: {ORIENTATIONS[args["orientation"]][1]}'
     else:
         return True, [{"type": "text", "text": "Those arguments are not allowed for " + name}]
     started = utc_now() if name == "type" else None
