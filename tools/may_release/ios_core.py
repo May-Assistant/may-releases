@@ -80,6 +80,15 @@ TESTING_FAILURE = re.compile(r"✘ Test (.+?) recorded an issue at (.+?\.swift):
 # XCTest's closing summary (the last one is All tests'), and Swift Testing's.
 XCTEST_SUMMARY = re.compile(r"Executed ([0-9]{1,7}) tests?, with (?:([0-9]{1,7}) tests? skipped and )?([0-9]{1,7}) "
                             r"failures? \(([0-9]{1,7}) unexpected\)")
+# A crash in the tests stops the run before any summary: Swift's runtime prints `/path/File.swift:12: Fatal error: message`
+# (or Precondition failed, Assertion failed), and `swift test` the signal. The last test that started and did not finish
+# is the one that crashed: XCTest's `Test Case 'Suite.testName' started` or Swift Testing's `◇ Test name() started.`
+CRASH = re.compile(r"(?:.*?: )?(.+?\.swift):([0-9]{1,7}): (Fatal error|Precondition failed|Assertion failed)(?:: (.*))?")
+SIGNAL = re.compile(r"error: Exited with (?:unexpected )?signal code ([0-9]{1,3})")
+XCTEST_STARTED = re.compile(r"Test Case '(?:-\[)?([\w. ]+?)\]?' started(?: at .*)?\.?")
+XCTEST_ENDED = re.compile(r"Test Case '(?:-\[)?([\w. ]+?)\]?' (?:passed|failed|skipped)\b.*")
+TESTING_STARTED = re.compile(r"◇ Test (.+?) started\.")
+TESTING_ENDED = re.compile(r"[✔✘↪] Test (.+?) (?:passed|failed|skipped|recorded)\b.*")
 TESTING_SUMMARY = re.compile(r"Test run with ([0-9]{1,7}) tests?\b.*?\b(?:passed|failed)\b(?:.*? with ([0-9]{1,7}) "
                              r"issues?)?")
 
@@ -139,7 +148,41 @@ def failing_tests(text, roots):
             found.append({"test": clean(match.group(1), roots, MAX_NAME), "message": clean(match.group(4), roots,
                                                                                             MAX_MESSAGE),
                           "at": clean(f"{match.group(2)}:{int(match.group(3))}", roots, MAX_NAME)})
+    if not found:
+        found = crashed(text, roots)
     return found[:MAX_FAILURES], len(found)
+
+
+def crashed(text, roots):
+    """A crash that ended the tests before any failure line: [{test, message, at}] for its Fatal error (or the signal
+    alone), naming the last test that started and did not end, or [] when the log shows neither."""
+    running, crash, signal = [], None, None
+    for line in text.splitlines():
+        line = line.strip()
+        for started, ended in ((XCTEST_STARTED, XCTEST_ENDED), (TESTING_STARTED, TESTING_ENDED)):
+            match = started.fullmatch(line)
+            if match:
+                running.append(match.group(1).strip())
+            match = ended.fullmatch(line)
+            if match and match.group(1).strip() in running:
+                running.remove(match.group(1).strip())
+        match = CRASH.fullmatch(line)
+        if match and crash is None:
+            crash = match
+        match = SIGNAL.search(line)
+        if match:
+            signal = int(match.group(1))
+    if crash is None and signal is None:
+        return []
+    test = clean(running[-1], roots, MAX_NAME) if running else None
+    if crash is not None:
+        words = crash.group(3) + (f": {crash.group(4)}" if crash.group(4) else "")
+        if signal is not None:
+            words += f" (the tests stopped with signal {signal})"
+        return [{"test": test, "message": clean(words, roots, MAX_MESSAGE),
+                 "at": clean(f"{crash.group(1)}:{int(crash.group(2))}", roots, MAX_NAME)}]
+    return [{"test": test, "message": f"The tests stopped with signal {signal} before a summary",
+             "at": "swift test"}]
 
 
 def swift(argv):

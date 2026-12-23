@@ -425,6 +425,31 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(tool.test_counts("✔ Test run with 3 tests in 1 suite passed after 0.001 seconds.\n"))
         self.assertIsNone(tool.test_counts("Build complete!\n"))
 
+    def test_a_crash_names_the_test_that_was_running_and_where_it_stopped(self):
+        roots = ["/r/may-source"]
+        log = ("Test Suite 'All tests' started at 2026-12-23 20:03:00.000\n"
+               "Test Case 'ChatTests.testFirst' started at 2026-12-23 20:03:00.100\n"
+               "Test Case 'ChatTests.testFirst' passed (0.001 seconds)\n"
+               "Test Case 'ChatTests.testChips' started at 2026-12-23 20:03:00.200\n"
+               "MayCore/Chat.swift:88: Fatal error: Index out of range\n"
+               "/r/may-source/ios/MayCore/Sources/MayCore/Chat.swift:88: Fatal error: Index out of range\n"
+               "error: Exited with unexpected signal code 4\n")
+        entries, total = tool.failing_tests(log, roots)
+        self.assertEqual(total, 1)
+        self.assertEqual(entries[0], {"test": "ChatTests.testChips", "at": "MayCore/Chat.swift:88",
+                                      "message": "Fatal error: Index out of range (the tests stopped with signal 4)"})
+        swift_testing = ("◇ Test chips() started.\n✔ Test other() passed after 0.001 seconds.\n"
+                         "/r/may-source/ios/MayCore/Sources/MayCore/Chip.swift:9: Precondition failed\n")
+        entries, _ = tool.failing_tests(swift_testing, roots)
+        self.assertEqual(entries[0], {"test": "chips()", "at": "ios/MayCore/Sources/MayCore/Chip.swift:9",
+                                      "message": "Precondition failed"})
+        entries, _ = tool.failing_tests("error: Exited with signal code 11\n", roots)
+        self.assertEqual(entries[0], {"test": None, "at": "swift test",
+                                      "message": "The tests stopped with signal 11 before a summary"})
+        self.assertEqual(tool.failing_tests("Build complete!\n", roots), ([], 0), "no crash, nothing invented")
+        plain, _ = tool.failing_tests(failing(Path("/r/may-source")), roots)
+        self.assertTrue(all(e["at"] != "swift test" for e in plain), "real failure lines win over a crash")
+
     def test_entries_are_repo_relative_and_capped(self):
         roots = ["/r/may-source"]
         many = "".join(f"/r/may-source/ios/MayCore/Sources/A.swift:{n}:1: error: e{n}\n" for n in range(1, 150))
