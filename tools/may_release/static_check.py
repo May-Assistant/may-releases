@@ -1037,6 +1037,12 @@ COMPILE_PR_SANDBOX_INPUT = ("      sandbox:\n"
 # The Xcode configuration (coordinator, 6 Nov: may-app #1797 is all #if DEBUG, which a Release build never compiles):
 # Release unless dispatched Debug, on the two compile steps and the post alone (compile.configuration; a Debug result
 # is posted under its own marker, never in place of Release's).
+# The macOS label for the native job (coordinator, 23 Dec: GitHub's macos-15 arm64 pool had no capacity for 40 minutes):
+# a choice of exactly macos-15, the default, or macos-26, so nothing but those two standard labels can be dispatched.
+# The compile's exact-Xcode check (compile.py: /Applications/Xcode_26.3.app) is the same on either.
+MAC_RUNNER_INPUT = ("      runner:\n        description: [^\n]+\n        required: false\n        type: choice\n"
+                    "        options:\n          - macos-15\n          - macos-26\n        default: macos-15\n")
+MAC_RUNNER = "    runs-on: ${{ inputs.runner }}\n"
 COMPILE_PR_CONFIG = ("MAY_IOS_CONFIGURATION", "${{ inputs.configuration }}")
 COMPILE_PR_CONFIG_INPUT = ("      configuration:\n        description: [^\n]+\n        required: false\n"
                            "        type: choice\n        options:\n          - Release\n          - Debug\n"
@@ -1132,7 +1138,7 @@ def compile_pr_shape_problems(text):
     found = []
     if "toolchain.py jdk" in text or "--platform android" in text or text.count("upload-artifact") != 1 or \
             text.count("download-artifact") != 1 or "GITHUB_STEP_SUMMARY" in text or "GITHUB_OUTPUT" in text or \
-            "    runs-on: macos-15\n" not in job_text(text, "native") or \
+            MAC_RUNNER not in job_text(text, "native") or text.count("inputs.runner") != 1 or \
             "    runs-on: ubuntu-24.04\n" not in job_text(text, "admission") or \
             "    runs-on: ubuntu-24.04\n" not in job_text(text, "swift-checks") or \
             "    runs-on: ubuntu-24.04\n" not in job_text(text, "post") or \
@@ -1142,8 +1148,9 @@ def compile_pr_shape_problems(text):
         found.append(name + ": top-level keys are not exactly name, on, permissions, concurrency, jobs")
     trigger = text.partition("\non:\n")[2].partition("\npermissions:")[0]
     if re.findall(r"(?m)^  ([\w-]+):", trigger) != ["workflow_dispatch"] or \
-            re.findall(r"(?m)^      ([\w-]+):", trigger) != ["pr_number", "source_sha", "sandbox", "configuration"] or \
-            ("\n" + COMPILE_PR_SANDBOX_INPUT) not in trigger or \
+            re.findall(r"(?m)^      ([\w-]+):", trigger) != ["pr_number", "source_sha", "sandbox", "runner",
+                                                              "configuration"] or \
+            ("\n" + COMPILE_PR_SANDBOX_INPUT) not in trigger or not re.search("\n" + MAC_RUNNER_INPUT, trigger) or \
             not re.search("\n" + COMPILE_PR_CONFIG_INPUT + r"\Z", trigger) or text.count("inputs.configuration") != 3:
         found.append(name + ": is not dispatched with exactly pr_number, source_sha and the sandbox input, false by "
                      "default")
