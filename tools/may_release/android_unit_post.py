@@ -39,7 +39,7 @@ MARKER = "may-android-unit-pr"
 LABELS = {"core": "core (`:core:test`)", "playground": "May Playground (`:app:testPlaygroundDebugUnitTest`)",
           "production": "May production (`:app:testProductionDebugUnitTest`)",
           "production-release": "May production, release (`:app:testProductionReleaseUnitTest`)"}
-GRADLE = {"ok": None, "failed": "Gradle exited with a failure.", "timeout": "Gradle did not finish within 50 minutes."}
+GRADLE = {"ok": None, "failed": "Gradle exited with a failure.", "timeout": "Gradle did not finish within 25 minutes."}
 
 
 class UnitPostError(ValueError):
@@ -67,7 +67,7 @@ def read_record(private):
     entries = failed.get("failures") if isinstance(failed, dict) else None
     if not isinstance(entries, list) or len(entries) > MAX_FAILURES or not count(failed.get("total")) or \
             not count(failed.get("unreadable")) or failed["total"] < len(entries) or any(
-                not isinstance(e, dict) or e.get("suite") not in SUITES or e.get("kind") not in ("failure", "error") or
+                not isinstance(e, dict) or e.get("suite") not in SUITES or e.get("kind") not in ("failure", "error", "hang") or
                 not isinstance(e.get("test"), str) or not text_or_none(e["test"], MAX_NAME) or
                 not text_or_none(e.get("message"), MAX_MESSAGE) or not text_or_none(e.get("at"), MAX_NAME)
                 for e in entries):
@@ -117,6 +117,9 @@ def comment_body(sha, url, outcome, failed, shown=None):
             lines.append(f"| {LABELS[name]} | {verdict} | {tests} | {failures} | {skipped} |")
     if GRADLE[outcome["gradle"]]:
         lines += ["", GRADLE[outcome["gradle"]]]
+    if any(entry["kind"] == "hang" for entry in failed["failures"]):
+        lines += ["", "A thread dump taken just before Gradle was stopped shows the tests below marked (hang): each "
+                  "was still running, with the first frame in this repository's code it stood on."]
     entries = failed["failures"] if shown is None else failed["failures"][:shown]
     if entries:
         block = []

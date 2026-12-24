@@ -1,6 +1,8 @@
 """May's Android unit suites at a may-app pull request head (android-unit-pr.yml, android_unit.py)."""
 
 import io
+import time
+import json
 import os
 from pathlib import Path
 import shutil
@@ -160,8 +162,70 @@ class RunTests(Fixture):
 
     def test_gradle_that_does_not_finish_fails(self):
         out, error = self.run_suites(self.fake(timeout=True))
-        self.assertEqual(error, "Gradle did not finish within 50 minutes")
+        self.assertEqual(error, "Gradle did not finish within 25 minutes")
         self.assertIn("May Android unit suite core: did not run", out)
+
+    def test_a_hang_dumps_threads_before_the_stop_and_records_the_test_each_worker_stood_on(self):
+        source = self.root / "may-source"
+        test_file = source / "android/app/src/test/java/io/may/ChipsTest.kt"
+        app_file = source / "android/app/src/main/java/io/may/Chips.kt"
+        for path in (test_file, app_file):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("// fixture\n")
+        dump = ("=== JVM 4242\n\"Test worker\" #12 prio=5\n   java.lang.Thread.State: TIMED_WAITING\n"
+                "\tat java.lang.Thread.sleep(Native Method)\n"
+                "\tat kotlinx.coroutines.BlockingKt.run(Blocking.kt:91)\n"
+                "\tat io.may.Chips.waitForever(Chips.kt:12)\n"
+                "\tat io.may.ChipsTest.chipsLoad(ChipsTest.kt:30)\n"
+                "\tat org.junit.runners.ParentRunner.run(ParentRunner.java:413)\n\n"
+                "\"Reference Handler\" #2 daemon\n\tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)\n")
+        order = []
+
+        def quiet(argv, log, *, on_timeout=None, **_):
+            self.calls.append((list(argv), None, {}))
+            if argv[0] == "bash":
+                return 0
+            self.reports(core=[junit(3)])
+            order.append("dump")
+            on_timeout()
+            order.append("stop")
+            raise subprocess.TimeoutExpired(argv, 1)
+
+        def dump_threads(java_home, env, private, log):
+            (private / android_unit.THREADS).write_text(dump)
+
+        out = io.StringIO()
+        with patch.dict(os.environ, self.environ, clear=True), patch("sys.stdout", out), \
+                patch.object(android_unit, "quiet", quiet), patch.object(android_unit, "install_sdk", lambda *a: None), \
+                patch.object(android_unit, "pinned_java_home", lambda: self.jdk), \
+                patch.object(android_unit, "dump_threads", dump_threads):
+            android_unit.run_suites(self.sha, record=True)
+        self.assertEqual(order, ["dump", "stop"], "the dump is taken before Gradle is stopped")
+        failures = json.loads((self.root / "may-private" / android_unit.FAILURES).read_text())
+        outcome = json.loads((self.root / "may-private" / android_unit.OUTCOME).read_text())
+        self.assertEqual(outcome["gradle"], "timeout")
+        self.assertEqual(failures["failures"][:1], [{
+            "suite": "playground", "test": "io.may.ChipsTest > chipsLoad", "kind": "hang",
+            "message": "still running when Gradle reached its 25-minute limit, in io.may.Chips.waitForever",
+            "at": "android/app/src/main/java/io/may/Chips.kt:12"}])
+        self.assertNotIn("ChipsTest", out.getvalue(), "nothing from the dump reaches the public log")
+        self.assertNotIn("Chips.kt", out.getvalue())
+
+    def test_quiet_dumps_while_the_tool_still_runs_then_stops_its_whole_group(self):
+        log = self.root / "q.log"
+        marker = self.root / "alive"
+        seen = []
+        child = f"import time,pathlib; pathlib.Path({str(marker)!r}).write_text('x'); time.sleep(60)"
+
+        def on_timeout():
+            seen.append(marker.exists())
+
+        start = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            android_unit.quiet([sys.executable, "-c", f"import subprocess,sys; subprocess.Popen([sys.executable,'-c',{child!r}]); import time; time.sleep(60)"],
+                               log, timeout=2, on_timeout=on_timeout)
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertEqual(seen, [True], "on_timeout ran while the tool's child was alive")
 
     def test_committed_test_results_are_refused_before_gradle_runs(self):
         for name, (_, folder) in android_unit.SUITES.items():
@@ -361,7 +425,7 @@ class WorkflowTests(unittest.TestCase):
         cases = {
             "a printed log": (done, done + "\n    print(log.read_text())", "prints something other than a fixed line"),
             "a printed report": (done, 'print(f"report {results}")', "prints something other than a fixed line"),
-            "Gradle writing to this log": ("stdout=output, stderr=subprocess.STDOUT,\n                                stdin",
+            "Gradle writing to this log": ("stdout=output, stderr=subprocess.STDOUT,\n                                   stdin",
                                            "stdin", "runs a subprocess that may inherit this log"),
             "sys.stdout": (done, done + "\n    sys.stdout.write(str(results))", "writes to stdout or stderr other than"),
             "a formatted refusal": ('raise UnitTestsError("At least one May Android unit suite did not run")',
