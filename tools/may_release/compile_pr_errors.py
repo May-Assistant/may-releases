@@ -342,6 +342,25 @@ def open_record(sha):
     print("May iOS compile: its record is decrypted and checked")
 
 
+def moved_but_open(pull, number):
+    """True when the pull request is still open and passes every check at its own current head: only its head moved."""
+    if not isinstance(pull, dict) or pull.get("state") != "open" or not isinstance(pull.get("head"), dict) or \
+            not SHA.fullmatch(str(pull["head"].get("sha") or "")):
+        return False
+    try:
+        validate_pull_request(pull, number, pull["head"]["sha"])
+    except GateDenial:
+        return False
+    return True
+
+
+def moved_note(body, sha, head):
+    """body with one line under its heading: it ran at sha, and the pull request has since moved to head."""
+    heading, _, rest = body.partition("\n")
+    return f"{heading}\n\nThis compile ran at `{sha}`; the pull request has since moved to `{head}`, which this " \
+        f"result does not cover.\n{rest}"
+
+
 def post(sha, pr, call_api=github):
     require_step_secrets((COMMENT_TOKEN,))
     # Held in memory alone from here: never in a child's environment, a file, an argument or a printed line.
@@ -387,7 +406,13 @@ def post(sha, pr, call_api=github):
             # A newer head (or a closed pull request) has replaced this one; its own run reports on it.
             print("May iOS compile passed; the pull request is no longer open at the compiled head, so nothing was posted")
             return 0
-        raise CompilePrError("The pull request is no longer open at the compiled head; nothing was posted") from None
+        if not moved_but_open(pull, number):
+            raise CompilePrError("The pull request is no longer open at the compiled head; nothing was posted") from None
+        # Coordinator, 24 Dec: a failure at an older head still tells its author what to fix (may-app #2829, whose
+        # head moved by a test-only change while its compile ran), so it posts, naming the commit it ran at.
+        body = moved_note(body, sha, pull["head"]["sha"])
+        if holds(body, token):
+            raise CompilePrError("The comment holds a credential; nothing was posted")
     # Only the comment app's own comments are edited or count as posted; without its slug (the PAT fallback), none.
     author = comment_author(os.environ)
     done = post_or_update(listed_only(call_api), APP_REPO, number, sha, body, token, marker(), author)

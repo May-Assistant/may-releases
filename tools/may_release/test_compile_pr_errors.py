@@ -456,8 +456,23 @@ class PostTests(PostCase):
                     self.assertEqual(out, "May iOS compile: MAY_APP_PR_COMMENT_TOKEN is not set in may-native-compile-pr; "
                                           "no comment posted\n")
 
+    def test_a_failure_at_an_older_head_of_an_open_pull_request_posts_naming_the_commit(self):
+        """may-app #2829 (24 Dec): its head moved by a test-only change while the compile ran; the errors still post."""
+        self.write()
+        self.pull = app_pull(head__sha=OTHER)
+        code, error, out, err = self.post()
+        self.assertEqual((code, error, err), (1, None, ""))
+        self.assertEqual(out, "May iOS compile failed; 2 errors posted to may-app #42\n")
+        body = self.calls[-1][2]["body"]
+        self.assertTrue(body.startswith("### May iOS compile: failed\n\nThis compile ran at `" + SHA + "`; the pull "
+                                        "request has since moved to `" + OTHER + "`, which this result does not cover."))
+        self.assertIn("cannot find 'Foo' in scope", body)
+        self.assertIn(f"head={SHA} -->", body)
+
     def test_nothing_is_posted_once_the_pull_request_moved_closed_or_is_unreadable(self):
-        for name, pull in (("moved", app_pull(head__sha=OTHER)), ("closed", app_pull(state="closed")),
+        for name, pull in (("moved and retargeted", app_pull(head__sha=OTHER, base__repo__full_name="someone/may-app")),
+                           ("moved and closed", app_pull(head__sha=OTHER, state="closed")),
+                           ("closed", app_pull(state="closed")),
                            ("retargeted", app_pull(base__repo__full_name="someone/may-app")),
                            ("no base", app_pull(base__ref="")), ("fork", app_pull(head__repo=None))):
             with self.subTest(case=name):
