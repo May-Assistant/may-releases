@@ -350,6 +350,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual(entry["message"], "The tests crashed (Aborted) before a summary, with no frame in MayCore; its top "
                          "frames: swift_once (libswiftCore.so), XCTestMain(_:arguments:observers:) (libXCTest.so)")
 
+    def test_long_c_plus_plus_frames_lose_their_argument_lists_so_the_caller_fits(self):
+        """may-app #2779 at 8f864c8a: two swift_dynamicCastFailure overloads filled the message before the caller."""
+        trace = ("*** Program crashed: Aborted at 0x00007fab9b29eb2c ***\n\nThread 0 crashed:\n\n"
+                 "3 [ra] 0x01 swift::swift_dynamicCastFailure(void const*, char const*, void const*, char const*, char "
+                 "const*) + 120 in libswiftCore.so\n"
+                 "4 [ra] 0x02 swift::swift_dynamicCastFailure(swift::TargetMetadata<swift::InProcess> const*, "
+                 "swift::TargetMetadata<swift::InProcess> const*, char const*) + 80 in libswiftCore.so\n"
+                 "5 [ra] 0x03 swift_dynamicCast + 1043 in libswiftCore.so\n"
+                 "6 [ra] 0x04 static FixtureCatalog.all.getter + 77 in MayCorePackageTests.xctest\n\nThread 1:\n")
+        message = tool.crashed(trace, [str(self.source)])[0]["message"]
+        self.assertTrue(message.endswith("its top frames: static FixtureCatalog.all.getter (MayCorePackageTests.xctest), "
+                                         "swift::swift_dynamicCastFailure (libswiftCore.so), swift_dynamicCast "
+                                         "(libswiftCore.so)"), message)
+
     def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
         crash = "error: Exited with unexpected signal code 6\n"
 

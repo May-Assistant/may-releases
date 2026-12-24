@@ -180,8 +180,12 @@ def crashed(text, roots):
         if crashed_with is not None and not thread_done:
             any_frame = ANY_FRAME.fullmatch(line)
             if any_frame:
-                if not any(any_frame.group(1).startswith(word) for word in ABORT_FRAMES) and len(top) < 4:
-                    top.append(f"{any_frame.group(1)} ({any_frame.group(2)})")
+                name = re.sub(r"\((?:[^()]|\([^()]*\))*\)", "", any_frame.group(1)) if "::" in any_frame.group(1) \
+                    else any_frame.group(1)
+                shown = f"{name} ({any_frame.group(2)})"
+                if not any(any_frame.group(1).startswith(word) for word in ABORT_FRAMES) and len(top) < 6 and \
+                        shown not in top:
+                    top.append(shown)
             elif top and line.startswith("Thread "):
                 thread_done = True
         for started, ended in ((XCTEST_STARTED, XCTEST_ENDED), (TESTING_STARTED, TESTING_ENDED)):
@@ -221,6 +225,8 @@ def crashed(text, roots):
         return [{"test": test, "message": clean(words, roots, MAX_MESSAGE),
                  "at": clean(f"{crash.group(1)}:{int(crash.group(2))}", roots, MAX_NAME)}]
     how = f"crashed ({crashed_with})" if crashed_with else f"stopped with signal {signal}"
+    # The project's own frames (a binary that isn't a system library) first, so the one naming May's code fits.
+    top = sorted(top, key=lambda shown: shown.rsplit(" (", 1)[-1].startswith("lib"))
     frames = f"; its top frames: {', '.join(top)}" if top else ""
     return [{"test": test, "message": clean(f"The tests {how} before a summary, with no frame in MayCore{others}{frames}",
                                             roots, MAX_MESSAGE), "at": "swift test"}]
