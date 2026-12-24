@@ -246,6 +246,11 @@ def locate_crash(log, package, scratch, roots, deadline):
                                      "(swift test list), so the crash is at start-up (a global or static initializer, "
                                      "or test discovery), not inside a test", roots, MAX_MESSAGE)
             return entry, 0, 0
+    if not suites:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        shown = " | ".join(lines[-3:]) if lines else "nothing"
+        return {"listing": clean(f"swift test list exited with {status} and named no test; its last lines: {shown}",
+                                 roots, MAX_MESSAGE)}, 0, 0
 
     def crashes(pattern):
         nonlocal runs
@@ -378,7 +383,9 @@ def run_sandboxed(source, swift_top, private, log):
                 found, listed, runs = locate_crash(log, package, scratch, roots, deadline)
                 print(f"May iOS core: placing a crash that named no test listed {int(listed)} suites and ran "
                       f"{int(runs)} of them or their tests alone")
-                if found:
+                if found and "listing" in found:
+                    entries[0]["message"] = clean(f"{entries[0]['message']}; {found['listing']}", roots, MAX_MESSAGE)
+                elif found:
                     entries = [found]
                 elif listed and runs:
                     entries[0]["message"] = clean(f"{entries[0]['message']}; it did not recur when each of {runs} "

@@ -300,6 +300,22 @@ class RunTests(unittest.TestCase):
         self.assertIn("crashes even when only listing its tests", entry["message"])
         self.assertIn("at start-up", entry["message"])
 
+    def test_a_listing_that_names_no_test_shows_its_status_and_last_lines(self):
+        def run_tool(argv, log, cwd, deadline):
+            argv = argv[argv.index("swift"):]
+            with log.open("a") as stream:
+                if argv[:2] == ["swift", "build"]:
+                    stream.write("Build complete!\n")
+                    return 0
+                if argv[:3] == ["swift", "test", "list"]:
+                    stream.write("error: unknown option '--frobnicate'\n")
+                    return 64
+                stream.write("error: Exited with unexpected signal code 6\n")
+                return 134
+        _, _, failures = self.run_it(self.commit(), run_tool)
+        message = failures["failures"][0]["message"]
+        self.assertIn("swift test list exited with 64 and named no test; its last lines: error: unknown option", message)
+
     def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
         crash = "error: Exited with unexpected signal code 6\n"
 
