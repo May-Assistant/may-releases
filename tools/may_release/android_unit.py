@@ -190,15 +190,15 @@ def hung_tests(text, source, results, roots):
         seen.add(name)
         paths = files[top.group(3)]
         at = f"{paths[0] if len(paths) == 1 else top.group(3)}:{int(top.group(4))}"
-        message = f"still running when Gradle reached its {GRADLE_SECONDS // 60}-minute limit, in " \
-            f"{top.group(1)}.{top.group(2)}"
+        short = lambda frame: f"{frame.group(1).rsplit('.', 1)[-1]}.{frame.group(2)}"
+        message = f"still running when Gradle reached its {GRADLE_SECONDS // 60}-minute limit, in {short(top)}"
         wait = WAITING.search(block)
         holder = holders.get(wait.group(1)) if wait else None
         if holder and holder[1] is not block:
             held = next((f for f in (FRAME.fullmatch(line) for line in holder[1].splitlines())
                          if f and f.group(3) in files), None)
-            message += f"; the lock it waits on is held by thread \"{holder[0]}\"" + \
-                (f" in {held.group(1)}.{held.group(2)} ({held.group(3)}:{int(held.group(4))})" if held else "")
+            message += f"; its lock is held by thread \"{holder[0].split(' @', 1)[0]}\"" + \
+                (f" in {short(held)} ({held.group(3)}:{int(held.group(4))})" if held else "")
         elif wait:
             message += "; no thread in the dump holds the lock it waits on"
         found.append({"suite": suite, "test": clean(name, roots, MAX_NAME), "kind": "hang",

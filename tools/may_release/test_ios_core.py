@@ -257,6 +257,30 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("BetaTests", out)
         self.assertEqual(outcome["result"], "failed")
 
+    def test_a_crash_that_never_recurs_alone_says_so_and_counts_the_runs(self):
+        crash = "error: Exited with unexpected signal code 6\n"
+
+        def run_tool(argv, log, cwd, deadline):
+            argv = argv[argv.index("swift"):]
+            with log.open("a") as stream:
+                if argv[:2] == ["swift", "build"]:
+                    stream.write("Build complete!\n")
+                    return 0
+                if argv[:3] == ["swift", "test", "list"]:
+                    stream.write("MayCoreTests.AlphaTests/testA\nMayCoreTests.BetaTests/testB\n")
+                    return 0
+                if "--filter" in argv:
+                    stream.write(passing())
+                    return 0
+                stream.write(crash)
+                return 134
+        out, _, failures = self.run_it(self.commit(), run_tool)
+        self.assertIn("May iOS core: placing a crash that named no test listed 2 suites and ran 2 of them or their "
+                      "tests alone", out.splitlines())
+        entry = failures["failures"][0]
+        self.assertIsNone(entry["test"])
+        self.assertIn("did not recur when each of 2 listed suites ran alone", entry["message"])
+
     def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
         crash = "error: Exited with unexpected signal code 6\n"
 

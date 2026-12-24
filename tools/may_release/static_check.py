@@ -2257,7 +2257,8 @@ IOS_CORE_STEP_NAMES = ["Install the pinned, checksum-verified Swift",
                        "Post the MayCore failures on the may-app pull request, never in this log",
                        "Remove private source, logs, build outputs and the pinned Swift"]
 IOS_CORE_RUN_NAME = "\nrun-name: 'May iOS core suite for may-app #${{ inputs.pr_number }} at ${{ inputs.source_sha }}'\non:\n"
-IOS_CORE_PRINT_VALUES = {"name", "verdict", "int(tests)", "int(skipped)", "int(failures)", "int(total)", "number"}
+IOS_CORE_PRINT_VALUES = {"name", "verdict", "int(tests)", "int(skipped)", "int(failures)", "int(total)", "number",
+                         "int(listed)", "int(runs)"}
 IOS_CORE_EXIT_CLASSES = {"GateDenial", "IosCoreError", "SandboxError", "CompilePrError", "DsCompileError", "StoreError"}
 
 
