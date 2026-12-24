@@ -211,6 +211,26 @@ class RunTests(Fixture):
         self.assertNotIn("ChipsTest", out.getvalue(), "nothing from the dump reaches the public log")
         self.assertNotIn("Chips.kt", out.getvalue())
 
+    def test_a_hang_names_the_thread_that_holds_the_lock_the_test_waits_on(self):
+        source = self.root / "may-source"
+        for path in ("android/app/src/test/java/io/may/PushTest.kt", "android/app/src/main/java/io/may/MayPush.kt"):
+            (source / path).parent.mkdir(parents=True, exist_ok=True)
+            (source / path).write_text("// fixture\n")
+        dump = ('=== JVM 7\n"Test worker" #12 prio=5\n   java.lang.Thread.State: WAITING (parking)\n'
+                "\tat jdk.internal.misc.Unsafe.park(Native Method)\n"
+                "\t- parking to wait for  <0x00000000ffd1> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n"
+                "\tat io.may.MayPush.keep(MayPush.kt:40)\n\tat io.may.PushTest.keepsTwice(PushTest.kt:22)\n\n"
+                "   Locked ownable synchronizers:\n\t- None\n\n"
+                '"DefaultDispatcher-worker-3" #31 daemon prio=5\n   java.lang.Thread.State: TIMED_WAITING (sleeping)\n'
+                "\tat java.lang.Thread.sleep(Native Method)\n\tat io.may.MayPush.flush(MayPush.kt:77)\n\n"
+                "   Locked ownable synchronizers:\n\t- <0x00000000ffd1> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n")
+        roots = [str(source)]
+        [entry] = android_unit.hung_tests(dump, source, {}, roots)
+        self.assertEqual(entry["test"], "io.may.PushTest > keepsTwice")
+        self.assertEqual(entry["at"], "android/app/src/main/java/io/may/MayPush.kt:40")
+        self.assertIn('held by thread "DefaultDispatcher-worker-3" in io.may.MayPush.flush (MayPush.kt:77)',
+                      entry["message"])
+
     def test_quiet_dumps_while_the_tool_still_runs_then_stops_its_whole_group(self):
         log = self.root / "q.log"
         marker = self.root / "alive"

@@ -134,11 +134,24 @@ def dump_threads(java_home, env, private, log):
             pid, _, main = line.strip().partition(" ")
             if pid.isdigit() and ("GradleWorkerMain" in main or "Gradle Test Executor" in main):
                 dump.write(f"=== JVM {int(pid)}\n".encode())
-                subprocess.run([jcmd, pid, "Thread.print"], env=env, stdout=dump, stderr=subprocess.STDOUT,
+                subprocess.run([jcmd, pid, "Thread.print", "-l"], env=env, stdout=dump, stderr=subprocess.STDOUT,
                                timeout=JCMD_SECONDS, stdin=subprocess.DEVNULL)
     quiet_note = "May Android unit tests: Gradle reached its limit; test JVM threads were dumped privately\n"
     with log.open("ab") as output:
         output.write(quiet_note.encode())
+
+
+# jcmd Thread.print -l: each thread's block starts with its quoted name; "- waiting to lock <0x…>" or "- parking to
+# wait for <0x…>" names the lock a thread waits on, and "- locked <0x…>" or a "Locked ownable synchronizers" entry
+# the locks it holds.
+THREAD_NAME = re.compile(r'"([^"\n]{1,120})"')
+WAITING = re.compile(r"- (?:waiting to lock|parking to wait for|waiting on) +<(0x[0-9a-f]+)>")
+HELD = re.compile(r"(?m)^\s*- (?:locked )?<(0x[0-9a-f]+)>")
+
+
+def threads(text):
+    """The dump split into one block per thread (each starts at a line beginning with a quoted thread name)."""
+    return [block for block in re.split(r'(?m)^(?=")', text) if block.strip()]
 
 
 def source_files(android):
@@ -157,7 +170,13 @@ def hung_tests(text, source, results, roots):
     files = source_files(source / "android")
     suite = next((name for name in SUITES if results.get(name) is None), "core")
     found, seen = [], set()
-    for block in re.split(r"\n\s*\n", text):
+    blocks = threads(text)
+    holders = {}
+    for block in blocks:
+        name = THREAD_NAME.match(block.lstrip())
+        for match in HELD.finditer(block):
+            holders.setdefault(match.group(1), (name.group(1) if name else "a thread", block))
+    for block in blocks:
         frames = [FRAME.fullmatch(line) for line in block.splitlines()]
         frames = [frame for frame in frames if frame]
         ours = [frame for frame in frames if frame.group(3) in files]
@@ -171,9 +190,19 @@ def hung_tests(text, source, results, roots):
         seen.add(name)
         paths = files[top.group(3)]
         at = f"{paths[0] if len(paths) == 1 else top.group(3)}:{int(top.group(4))}"
+        message = f"still running when Gradle reached its {GRADLE_SECONDS // 60}-minute limit, in " \
+            f"{top.group(1)}.{top.group(2)}"
+        wait = WAITING.search(block)
+        holder = holders.get(wait.group(1)) if wait else None
+        if holder and holder[1] is not block:
+            held = next((f for f in (FRAME.fullmatch(line) for line in holder[1].splitlines())
+                         if f and f.group(3) in files), None)
+            message += f"; the lock it waits on is held by thread \"{holder[0]}\"" + \
+                (f" in {held.group(1)}.{held.group(2)} ({held.group(3)}:{int(held.group(4))})" if held else "")
+        elif wait:
+            message += "; no thread in the dump holds the lock it waits on"
         found.append({"suite": suite, "test": clean(name, roots, MAX_NAME), "kind": "hang",
-                      "message": clean(f"still running when Gradle reached its {GRADLE_SECONDS // 60}-minute limit, in "
-                                       f"{top.group(1)}.{top.group(2)}", roots, MAX_MESSAGE),
+                      "message": clean(message, roots, MAX_MESSAGE),
                       "at": clean(at, roots, MAX_NAME)})
         if len(found) == MAX_HUNG:
             break
