@@ -231,6 +231,28 @@ class RunTests(Fixture):
         self.assertEqual(entry["message"], "still running when Gradle reached its 25-minute limit, in MayPush.keep; "
                          'its lock is held by thread "DefaultDispatcher-worker-3" in MayPush.flush (MayPush.kt:77)')
 
+    def test_gradle_that_stops_before_any_suite_records_its_own_reason(self):
+        def quiet(argv, log, **_):
+            if argv[0] == "./gradlew":
+                with log.open("a") as stream:
+                    stream.write("FAILURE: Build failed with an exception.\n\n* What went wrong:\n"
+                                 "Could not resolve all files for configuration ':app:debugRuntimeClasspath'.\n"
+                                 "   > Could not download kotlin-stdlib-2.2.0.jar\n\n* Try:\n")
+                return 1
+            return 0
+        out = io.StringIO()
+        with patch.dict(os.environ, self.environ, clear=True), patch("sys.stdout", out), \
+                patch.object(android_unit, "quiet", quiet), patch.object(android_unit, "install_sdk", lambda *a: None), \
+                patch.object(android_unit, "pinned_java_home", lambda: self.jdk):
+            android_unit.run_suites(self.sha, record=True)
+        failures = json.loads((self.root / "may-private" / android_unit.FAILURES).read_text())
+        self.assertEqual(failures["total"], 1)
+        entry = failures["failures"][0]
+        self.assertEqual((entry["test"], entry["kind"], entry["at"]), ("Gradle", "error", None))
+        self.assertEqual(entry["message"], "Gradle stopped before any suite ran: Could not resolve all files for "
+                         "configuration ':app:debugRuntimeClasspath'. > Could not download kotlin-stdlib-2.2.0.jar")
+        self.assertNotIn("kotlin-stdlib", out.getvalue())
+
     def test_quiet_dumps_while_the_tool_still_runs_then_stops_its_whole_group(self):
         log = self.root / "q.log"
         marker = self.root / "alive"

@@ -72,6 +72,7 @@ GRADLE_SECONDS = 25 * 60
 # private file before Gradle is stopped, and the test each worker thread stood on is recorded as a "hang" entry.
 JCMD_SECONDS, MAX_HUNG = 60, 5
 THREADS = "android-unit-threads.txt"
+LOG = "android-unit.log"
 FETCH_DESIGN_SYSTEM = "android/scripts/fetch-design-system.sh"
 # Only the head of a report is read: the <testsuite> tag comes right after the XML declaration.
 REPORT_HEAD_BYTES = 16 * 1024
@@ -418,6 +419,27 @@ def failing_tests(source, roots):
     return failures, total, unreadable
 
 
+def gradle_reason(log, roots):
+    """{suite, test: "Gradle", kind: "error", message, at: None} from Gradle's own "* What went wrong:" lines in the
+    private log, when Gradle stopped before any suite reported (may-app #2825 and #2837 on 24 Dec); None without them."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    for index, line in enumerate(lines):
+        if line.strip() == "* What went wrong:":
+            words = []
+            for following in lines[index + 1:index + 6]:
+                if not following.strip() or following.startswith("* "):
+                    break
+                words.append(following.strip())
+            if words:
+                return {"suite": next(iter(SUITES)), "test": "Gradle", "kind": "error",
+                        "message": clean("Gradle stopped before any suite ran: " + " ".join(words), roots, MAX_MESSAGE),
+                        "at": None}
+    return None
+
+
 def record_outcome(private, source, results, gradle, passed):
     roots = [str(source), str(source.resolve())]
     failures, total, unreadable = failing_tests(source, roots)
@@ -428,6 +450,10 @@ def record_outcome(private, source, results, gradle, passed):
             dump = ""
         hung = hung_tests(dump, source, results, roots)
         failures, total = (hung + failures)[:MAX_FAILURES], total + len(hung)
+    elif gradle and not failures and all(results.get(name) is None for name in SUITES):
+        why = gradle_reason(private / LOG, roots)
+        if why:
+            failures, total = [why], 1
     (private / FAILURES).write_text(json.dumps({"failures": failures, "total": total, "unreadable": unreadable}))
     (private / OUTCOME).write_text(json.dumps({
         "result": "passed" if passed else "failed",
@@ -442,7 +468,7 @@ def run_suites(source_sha, record=False, breakdown="false"):
     root = runner_root()
     source, private = prepared(root, source_sha)
     android = source / "android"
-    log = private / "android-unit.log"
+    log = private / LOG
     if record:
         for name in (OUTCOME, FAILURES):
             (private / name).unlink(missing_ok=True)
