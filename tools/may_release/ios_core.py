@@ -232,8 +232,9 @@ def listed_tests(text):
 
 
 def locate_crash(log, package, scratch, roots, deadline):
-    """{test, message, at} for a crash the full run could not place: the first test that crashes when run alone, or the
-    first suite that crashes alone when none of its tests does; None when nothing crashes alone or time runs out."""
+    """(entry, suites listed, runs): entry is {test, message, at} for a crash the full run could not place, the first
+    test that crashes when run alone, or the first suite that crashes alone when none of its tests does; None when
+    nothing crashes alone or time runs out."""
     status, text = logged(log, LIST + scratch, package, deadline)
     suites = listed_tests(text) if status == 0 else {}
     runs = 0
@@ -258,13 +259,13 @@ def locate_crash(log, package, scratch, roots, deadline):
                 entry = alone[0]
                 entry["test"] = clean(f"{suite}/{test}", roots, MAX_NAME)
                 entry["message"] = clean(f"{entry['message']} (it crashes when run alone)", roots, MAX_MESSAGE)
-                return entry
+                return entry, len(suites), runs
         entry = found[0]
         entry["test"] = clean(suite, roots, MAX_NAME)
         entry["message"] = clean(f"{entry['message']} (this suite crashes when run alone; none of its tests does)",
                                  roots, MAX_MESSAGE)
-        return entry
-    return None
+        return entry, len(suites), runs
+    return None, len(suites), runs
 
 
 def swift(argv):
@@ -366,9 +367,18 @@ def run_sandboxed(source, swift_top, private, log):
         if stages["tests"] != "passed":
             entries, total = failing_tests(text, roots)
             if total == 1 and entries[0]["test"] is None and entries[0]["at"] == "swift test":
-                found = locate_crash(log, package, scratch, roots, deadline)
+                found, listed, runs = locate_crash(log, package, scratch, roots, deadline)
+                print(f"May iOS core: placing a crash that named no test listed {int(listed)} suites and ran "
+                      f"{int(runs)} of them or their tests alone")
                 if found:
                     entries = [found]
+                elif listed and runs:
+                    entries[0]["message"] = clean(f"{entries[0]['message']}; it did not recur when each of {runs} "
+                                                  "listed suites ran alone, so it needs tests from more than one suite "
+                                                  "running together", roots, MAX_MESSAGE)
+                elif not listed:
+                    entries[0]["message"] = clean(f"{entries[0]['message']}; swift test list named no test to run alone",
+                                                  roots, MAX_MESSAGE)
     elif stages["build"] == "failed":
         entries, total = compiler_errors(log.read_text(errors="replace"), roots)
     result = "timeout" if "timeout" in stages.values() else \
