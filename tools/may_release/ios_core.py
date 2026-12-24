@@ -7,7 +7,8 @@ tests read contracts/, shared/test-vectors/, ios/App and ios/project.yml, and sk
 
   run   (no secret) checks the pinned Swift answers `swift --version` with exactly 6.2.4, refuses a package that
         declares a dependency (nothing is fetched: --disable-automatic-resolution), then runs `swift build
-        --build-tests` and `swift test --skip-build` in ios/MayCore, together within RUN_SECONDS, as sandbox.py's
+        --build-tests` and `swift test --skip-build` in ios/MayCore, together within RUN_SECONDS (a crash that names no
+        test is then placed by running the listed suites, and that suite's tests, one at a time: locate_crash), as sandbox.py's
         unprivileged user (no sudo, no write access to this job's files) in its own copies of the checkout and toolchain,
         all removed at the end (no cache). Every line they print goes to a private log. The outcome (passed, failed, also
         when this commit has no ios/MayCore, or timeout), XCTest's own
@@ -61,6 +62,12 @@ TEST = ["swift", "test", "--skip-build", "--disable-automatic-resolution"]
 COMMANDS = "`swift build --build-tests` and `swift test --skip-build` in `ios/MayCore`"
 # The build and the tests together (the job's 35 minutes leave room for the fetch and the 1 GB toolchain).
 RUN_SECONDS = 25 * 60
+# A crash that names no test (signal 6 with no running test and no MayCore frame): the tests are listed (`swift test
+# list`) and run again one suite at a time, then one test at a time inside the first suite that crashes alone, within
+# what is left of RUN_SECONDS and at most LOCATE_RUNS runs.
+LIST = ["swift", "test", "list", "--skip-build", "--disable-automatic-resolution"]
+LOCATE_RUNS = 300
+LISTED = re.compile(r"([\w.]+)/(\S.*)")
 # The pull request's Swift runs in sandbox.py's unprivileged user (reviews of #128), in its own copies of the checkout and
 # the toolchain (at sandbox.ROOT / "swift").
 LOG, OUTCOME, FAILURES = "ios-core.log", "ios-core-result.json", "ios-core-failures.json"
@@ -204,6 +211,62 @@ def crashed(text, roots):
                                             roots, MAX_MESSAGE), "at": "swift test"}]
 
 
+def logged(log, argv, package, deadline):
+    """(exit status or None, what argv printed) for one sandboxed run, its output kept in the private log."""
+    start = log.stat().st_size
+    status = sandbox.step(swift(argv), log, package, deadline)
+    stop_all(log)
+    with log.open("rb") as written:
+        written.seek(start)
+        return status, written.read().decode("utf-8", errors="replace")
+
+
+def listed_tests(text):
+    """{suite: [test, ...]} from `swift test list` (one `Module.Suite/test` per line), in listed order."""
+    suites = {}
+    for line in text.splitlines():
+        match = LISTED.fullmatch(line.strip())
+        if match:
+            suites.setdefault(match.group(1), []).append(match.group(2))
+    return suites
+
+
+def locate_crash(log, package, scratch, roots, deadline):
+    """{test, message, at} for a crash the full run could not place: the first test that crashes when run alone, or the
+    first suite that crashes alone when none of its tests does; None when nothing crashes alone or time runs out."""
+    status, text = logged(log, LIST + scratch, package, deadline)
+    suites = listed_tests(text) if status == 0 else {}
+    runs = 0
+
+    def crashes(pattern):
+        nonlocal runs
+        runs += 1
+        status, text = logged(log, TEST + scratch + ["--filter", pattern], package, deadline)
+        return (crashed(text, roots) or None) if status else None
+
+    for suite, tests in suites.items():
+        if runs >= LOCATE_RUNS or time.monotonic() >= deadline:
+            break
+        found = crashes("^" + re.escape(suite) + "/")
+        if not found:
+            continue
+        for test in tests:
+            if runs >= LOCATE_RUNS or time.monotonic() >= deadline:
+                break
+            alone = crashes("^" + re.escape(f"{suite}/{test}") + "$")
+            if alone:
+                entry = alone[0]
+                entry["test"] = clean(f"{suite}/{test}", roots, MAX_NAME)
+                entry["message"] = clean(f"{entry['message']} (it crashes when run alone)", roots, MAX_MESSAGE)
+                return entry
+        entry = found[0]
+        entry["test"] = clean(suite, roots, MAX_NAME)
+        entry["message"] = clean(f"{entry['message']} (this suite crashes when run alone; none of its tests does)",
+                                 roots, MAX_MESSAGE)
+        return entry
+    return None
+
+
 def swift(argv):
     """argv as the sandbox's user, with the pinned Swift's copy on PATH."""
     return sandbox.sandboxed(argv, path=[sandbox.ROOT / "swift/usr/bin"])
@@ -302,6 +365,10 @@ def run_sandboxed(source, swift_top, private, log):
             "passed" if not status and counts and counts[0] and not counts[2] else "failed"
         if stages["tests"] != "passed":
             entries, total = failing_tests(text, roots)
+            if total == 1 and entries[0]["test"] is None and entries[0]["at"] == "swift test":
+                found = locate_crash(log, package, scratch, roots, deadline)
+                if found:
+                    entries = [found]
     elif stages["build"] == "failed":
         entries, total = compiler_errors(log.read_text(errors="replace"), roots)
     result = "timeout" if "timeout" in stages.values() else \

@@ -217,6 +217,68 @@ class RunTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, out)
         self.assertNotIn("FixtureTests", out)
 
+    def test_a_crash_that_names_no_test_is_placed_by_running_suites_then_tests_one_at_a_time(self):
+        root = str(self.source)
+        crash = "error: Exited with unexpected signal code 6\n"
+        frame = (f"💣 Program crashed: Aborted at 0x0000\n"
+                 f"3 [ra] 0x0001 Store.flush() + 12 in MayCorePackageTests.xctest at {root}/ios/MayCore/Sources/MayCore/Store.swift:41:9\n")
+        listing = ("MayCoreTests.AlphaTests/testOne\nMayCoreTests.BetaTests/testQuiet\nMayCoreTests.BetaTests/testBoom\n"
+                   "MayCoreTests.GammaTests/testLater\n")
+        filters = []
+
+        def run_tool(argv, log, cwd, deadline):
+            argv = argv[argv.index("swift"):]
+            with log.open("a") as stream:
+                if argv[:2] == ["swift", "build"]:
+                    stream.write("Build complete!\n")
+                    return 0
+                if argv[:3] == ["swift", "test", "list"]:
+                    stream.write(listing)
+                    return 0
+                if "--filter" in argv:
+                    pattern = argv[argv.index("--filter") + 1]
+                    filters.append(pattern)
+                    if "Beta" in pattern and "Quiet" not in pattern:
+                        stream.write(frame + crash)
+                        return 134
+                    stream.write(passing())
+                    return 0
+                stream.write(crash)
+                return 134
+        out, outcome, failures = self.run_it(self.commit(), run_tool)
+        self.assertEqual(filters, ["^MayCoreTests\\.AlphaTests/", "^MayCoreTests\\.BetaTests/",
+                                   "^MayCoreTests\\.BetaTests/testQuiet$", "^MayCoreTests\\.BetaTests/testBoom$"])
+        self.assertEqual(failures["total"], 1)
+        entry = failures["failures"][0]
+        self.assertEqual(entry["test"], "MayCoreTests.BetaTests/testBoom")
+        self.assertEqual(entry["at"], "ios/MayCore/Sources/MayCore/Store.swift:41")
+        self.assertIn("Program crashed: Aborted in Store.flush()", entry["message"])
+        self.assertIn("crashes when run alone", entry["message"])
+        self.assertNotIn("BetaTests", out)
+        self.assertEqual(outcome["result"], "failed")
+
+    def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
+        crash = "error: Exited with unexpected signal code 6\n"
+
+        def run_tool(argv, log, cwd, deadline):
+            argv = argv[argv.index("swift"):]
+            with log.open("a") as stream:
+                if argv[:2] == ["swift", "build"]:
+                    stream.write("Build complete!\n")
+                    return 0
+                if argv[:3] == ["swift", "test", "list"]:
+                    stream.write("MayCoreTests.BetaTests/testA\nMayCoreTests.BetaTests/testB\n")
+                    return 0
+                if "--filter" in argv and argv[argv.index("--filter") + 1].endswith("$"):
+                    stream.write(passing())
+                    return 0
+                stream.write(crash)
+                return 134
+        _, _, failures = self.run_it(self.commit(), run_tool)
+        entry = failures["failures"][0]
+        self.assertEqual(entry["test"], "MayCoreTests.BetaTests")
+        self.assertIn("none of its tests does", entry["message"])
+
     def test_a_test_run_that_exits_non_zero_fails_even_with_a_clean_summary(self):
         out, outcome, _ = self.run_it(self.commit(), self.fake(test=1))
         self.assertEqual(outcome["result"], "failed")
