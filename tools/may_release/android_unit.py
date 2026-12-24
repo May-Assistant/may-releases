@@ -19,7 +19,10 @@ With --record-outcome (android-unit-pr.yml), a suite that fails, errors, ran no 
 failing or timing out, do not fail this step. The outcome, each suite's counts, and each failing test (its class and
 method, its kind, the first line of its message and the line of the test's own source it failed at, repo-relative)
 go to private files (OUTCOME, FAILURES), and android_unit_post.py, the next step, posts them on the may-app pull
-request and then fails the job. Every check before Gradle (secrets, the pinned JDK, the SDK, fetch-design-system.sh,
+request and then fails the job. When Gradle reaches its 25-minute limit (normal runs take 8 to 13), each Gradle test
+JVM's threads are first dumped with the pinned JDK's jcmd into a private file, and every test a worker thread stood on
+(its class and method, and the first frame in the checkout's own Kotlin or Java files, path:line) is recorded as a
+"hang" entry beside the failures; nothing from the dump is printed. Every check before Gradle (secrets, the pinned JDK, the SDK, fetch-design-system.sh,
 committed results) still fails here. The failing tests are never printed.
 
 With --core-breakdown true (the dispatch's core_breakdown input), each failing core test is also located by numbers
@@ -35,6 +38,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -63,7 +67,11 @@ SDK_PACKAGES = ("platform-tools", "platforms;android-37.0", "build-tools;36.0.0"
 SDK_INSTALL_ATTEMPTS = 2
 SDK_RETRY_SECONDS = 30
 SDK_INSTALL_SECONDS = 900
-GRADLE_SECONDS = 50 * 60
+GRADLE_SECONDS = 25 * 60
+# When Gradle reaches that limit, each test JVM's threads are dumped (jcmd Thread.print, JCMD_SECONDS each) into a
+# private file before Gradle is stopped, and the test each worker thread stood on is recorded as a "hang" entry.
+JCMD_SECONDS, MAX_HUNG = 60, 5
+THREADS = "android-unit-threads.txt"
 FETCH_DESIGN_SYSTEM = "android/scripts/fetch-design-system.sh"
 # Only the head of a report is read: the <testsuite> tag comes right after the XML declaration.
 REPORT_HEAD_BYTES = 16 * 1024
@@ -94,12 +102,82 @@ class UnitTestsError(ValueError):
     pass
 
 
-def quiet(argv, log, *, cwd=None, env=None, timeout=None):
-    """The tool's exit status; its output goes to the private log alone."""
+def quiet(argv, log, *, cwd=None, env=None, timeout=None, on_timeout=None):
+    """The tool's exit status; its output goes to the private log alone. At the timeout, on_timeout runs first (while
+    the tool and its children are still alive), then the tool's whole process group is stopped and TimeoutExpired is
+    raised."""
     with log.open("ab") as output:
-        result = subprocess.run(argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, timeout=timeout)
-    return result.returncode
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            return process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if on_timeout is not None:
+                try:
+                    on_timeout()
+                except Exception:  # the dump is best effort; the stop below must always happen
+                    pass
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+
+
+def dump_threads(java_home, env, private, log):
+    """Each Gradle test JVM's thread dump, appended to the private THREADS file (jcmd from the pinned JDK)."""
+    jcmd = str(java_home / "bin" / "jcmd")
+    listed = subprocess.run([jcmd, "-l"], env=env, capture_output=True, timeout=JCMD_SECONDS, stdin=subprocess.DEVNULL)
+    with (private / THREADS).open("ab") as dump:
+        for line in listed.stdout.decode(errors="replace").splitlines():
+            pid, _, main = line.strip().partition(" ")
+            if pid.isdigit() and ("GradleWorkerMain" in main or "Gradle Test Executor" in main):
+                dump.write(f"=== JVM {int(pid)}\n".encode())
+                subprocess.run([jcmd, pid, "Thread.print"], env=env, stdout=dump, stderr=subprocess.STDOUT,
+                               timeout=JCMD_SECONDS, stdin=subprocess.DEVNULL)
+    quiet_note = "May Android unit tests: Gradle reached its limit; test JVM threads were dumped privately\n"
+    with log.open("ab") as output:
+        output.write(quiet_note.encode())
+
+
+def source_files(android):
+    """{file name: [repo-relative path, ...]} for the Kotlin and Java files under android/ (build folders left out)."""
+    found = {}
+    for path in sorted(android.rglob("*")):
+        if path.suffix in (".kt", ".java") and "build" not in path.relative_to(android).parts and path.is_file():
+            found.setdefault(path.name, []).append(str(path.relative_to(android.parent)))
+    return found
+
+
+def hung_tests(text, source, results, roots):
+    """The tests the dumped threads stood on, as {suite, test, kind: "hang", message, at}: per thread, the first frame in
+    a test source file of the checkout names the test (class > method), and the first frame in any of its source files
+    is where it stood. Only class, method and file names with line numbers are kept; at most MAX_HUNG, one per test."""
+    files = source_files(source / "android")
+    suite = next((name for name in SUITES if results.get(name) is None), "core")
+    found, seen = [], set()
+    for block in re.split(r"\n\s*\n", text):
+        frames = [FRAME.fullmatch(line) for line in block.splitlines()]
+        frames = [frame for frame in frames if frame]
+        ours = [frame for frame in frames if frame.group(3) in files]
+        tests = [frame for frame in ours if any("/src/test/" in path for path in files[frame.group(3)])]
+        if not tests:
+            continue
+        test, top = tests[0], ours[0]
+        name = f"{test.group(1)} > {test.group(2)}"
+        if name in seen:
+            continue
+        seen.add(name)
+        paths = files[top.group(3)]
+        at = f"{paths[0] if len(paths) == 1 else top.group(3)}:{int(top.group(4))}"
+        found.append({"suite": suite, "test": clean(name, roots, MAX_NAME), "kind": "hang",
+                      "message": clean(f"still running when Gradle reached its {GRADLE_SECONDS // 60}-minute limit, in "
+                                       f"{top.group(1)}.{top.group(2)}", roots, MAX_MESSAGE),
+                      "at": clean(at, roots, MAX_NAME)})
+        if len(found) == MAX_HUNG:
+            break
+    return found
 
 
 def sdk_home():
@@ -314,6 +392,13 @@ def failing_tests(source, roots):
 def record_outcome(private, source, results, gradle, passed):
     roots = [str(source), str(source.resolve())]
     failures, total, unreadable = failing_tests(source, roots)
+    if gradle is None:
+        try:
+            dump = (private / THREADS).read_text(errors="replace")
+        except OSError:
+            dump = ""
+        hung = hung_tests(dump, source, results, roots)
+        failures, total = (hung + failures)[:MAX_FAILURES], total + len(hung)
     (private / FAILURES).write_text(json.dumps({"failures": failures, "total": total, "unreadable": unreadable}))
     (private / OUTCOME).write_text(json.dumps({
         "result": "passed" if passed else "failed",
@@ -345,7 +430,8 @@ def run_suites(source_sha, record=False, breakdown="false"):
     refuse_committed_results(android)
     try:
         gradle = quiet(["./gradlew", "--no-daemon", "--continue", *(task for task, _ in SUITES.values())], log,
-                       cwd=android, env=env, timeout=GRADLE_SECONDS)
+                       cwd=android, env=env, timeout=GRADLE_SECONDS,
+                       on_timeout=lambda: dump_threads(java_home, env, private, log))
     except subprocess.TimeoutExpired:
         gradle = None
     results = {name: suite_result(android / directory) for name, (_, directory) in SUITES.items()}
@@ -378,7 +464,7 @@ def report(results, gradle):
         verdict = "passed" if tests and not failed else "failed"
         print(f"May Android unit suite {name}: {verdict}, {int(tests)} tests, {int(failed)} failed, {int(skipped)} skipped")
     if gradle is None:
-        raise UnitTestsError("Gradle did not finish within 50 minutes")
+        raise UnitTestsError("Gradle did not finish within 25 minutes")
     if any(results.get(name) is None for name in SUITES):
         raise UnitTestsError("At least one May Android unit suite did not run")
     if any(not tests or failed for tests, failed, _ in results.values()):

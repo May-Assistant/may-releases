@@ -302,7 +302,7 @@ class CommentTests(unittest.TestCase):
     def test_a_pass_and_a_failure_with_no_failing_test(self):
         self.assertIn("### May Android unit suites: passed", comment_body(SHA, None, *recorded("passed", [])))
         body = comment_body(SHA, None, *recorded("failed", [], gradle="timeout"))
-        self.assertIn("Gradle did not finish within 50 minutes.", body)
+        self.assertIn("Gradle did not finish within 25 minutes.", body)
         self.assertIn("No failing test was reported", body)
 
     def test_more_failures_than_shown_and_a_body_cut_to_fit(self):
