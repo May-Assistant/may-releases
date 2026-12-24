@@ -338,6 +338,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual(entry["at"], "ios/MayCore/Sources/MayCore/Catalog.swift:9")
         self.assertEqual(entry["message"], "Program crashed: Aborted in static Catalog.shared")
 
+    def test_a_crash_with_no_maycore_frame_names_its_top_frames_outside_the_abort(self):
+        trace = ("*** Program crashed: Aborted at 0x00007fab9b29eb2c ***\n\nThread 0 crashed:\n\n"
+                 "0      0x00007fab9b29eb2c __pthread_kill_implementation + 284 in libc.so.6\n"
+                 "1 [ra] 0x00007fab9b24527e raise + 30 in libc.so.6\n"
+                 "2 [ra] 0x00007fab9b2288ff abort + 223 in libc.so.6\n"
+                 "3 [ra] 0x00007fab9c1f0a1b swift_once + 120 in libswiftCore.so\n"
+                 "4 [ra] 0x00007fab9d00aa10 XCTestMain(_:arguments:observers:) + 412 in libXCTest.so\n\n"
+                 "Thread 1:\n\n0      0x00007fab9b2f1e2e epoll_wait + 94 in libc.so.6\n")
+        entry = tool.crashed(trace, [str(self.source)])[0]
+        self.assertEqual(entry["message"], "The tests crashed (Aborted) before a summary, with no frame in MayCore; its top "
+                         "frames: swift_once (libswiftCore.so), XCTestMain(_:arguments:observers:) (libXCTest.so)")
+
     def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
         crash = "error: Exited with unexpected signal code 6\n"
 

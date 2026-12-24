@@ -96,6 +96,11 @@ CRASH = re.compile(r"(?:.*?: )?(.+?\.swift):([0-9]{1,7}): (Fatal error|Precondit
 # Swift's backtracer marks the crash with 💣 on a terminal and with "*** … ***" when its output is not one (a CI log),
 # as on may-app #2779 at 8f864c8a.
 PROGRAM_CRASHED = re.compile(r"(?:💣|\*\*\*) Program crashed: (.+?)(?: at 0x[0-9a-f]+)?(?: \*\*\*)?")
+# Any backtrace frame, in or out of the checkout: `N [ra] 0x… function + offset in binary [at path:line]`.
+ANY_FRAME = re.compile(r"[0-9]{1,4}\s+(?:\[[a-z]+\]\s+)?(?:0x[0-9a-f]+\s+)?(.+?) \+ [0-9]+ in (\S+)(?: at \S+)?")
+# Frames of the abort itself, left out of the frames posted when none is in MayCore.
+ABORT_FRAMES = ("__pthread_kill", "pthread_kill", "raise", "abort", "gsignal", "__libc_", "_swift_runtime_on_report",
+                "swift_reportError", "swift::fatalError", "_assertionFailure", "_fatalErrorMessage")
 FRAME = re.compile(r"[0-9]{1,4}\s+(?:\[[a-z]+\]\s+)?(?:0x[0-9a-f]+\s+)?(.+?) in \S+ at (/\S+?\.swift):([0-9]{1,7})(?::[0-9]{1,7})?")
 SIGNAL = re.compile(r"error: Exited with (?:unexpected )?signal code ([0-9]{1,3})")
 XCTEST_STARTED = re.compile(r"Test Case '(?:-\[)?([\w. ]+?)\]?' started(?: at .*)?\.?")
@@ -169,9 +174,16 @@ def failing_tests(text, roots):
 def crashed(text, roots):
     """A crash that ended the tests before any failure line: [{test, message, at}] for its Fatal error (or the signal
     alone), naming the last test that started and did not end, or [] when the log shows neither."""
-    running, crash, signal, crashed_with, frame = [], None, None, None, None
+    running, crash, signal, crashed_with, frame, top, thread_done = [], None, None, None, None, [], False
     for line in text.splitlines():
         line = line.strip()
+        if crashed_with is not None and not thread_done:
+            any_frame = ANY_FRAME.fullmatch(line)
+            if any_frame:
+                if not any(any_frame.group(1).startswith(word) for word in ABORT_FRAMES) and len(top) < 4:
+                    top.append(f"{any_frame.group(1)} ({any_frame.group(2)})")
+            elif top and line.startswith("Thread "):
+                thread_done = True
         for started, ended in ((XCTEST_STARTED, XCTEST_ENDED), (TESTING_STARTED, TESTING_ENDED)):
             match = started.fullmatch(line)
             if match and match.group(1).strip() != "run":
@@ -209,7 +221,8 @@ def crashed(text, roots):
         return [{"test": test, "message": clean(words, roots, MAX_MESSAGE),
                  "at": clean(f"{crash.group(1)}:{int(crash.group(2))}", roots, MAX_NAME)}]
     how = f"crashed ({crashed_with})" if crashed_with else f"stopped with signal {signal}"
-    return [{"test": test, "message": clean(f"The tests {how} before a summary, with no frame in MayCore{others}",
+    frames = f"; its top frames: {', '.join(top)}" if top else ""
+    return [{"test": test, "message": clean(f"The tests {how} before a summary, with no frame in MayCore{others}{frames}",
                                             roots, MAX_MESSAGE), "at": "swift test"}]
 
 
