@@ -93,7 +93,9 @@ XCTEST_SUMMARY = re.compile(r"Executed ([0-9]{1,7}) tests?, with (?:([0-9]{1,7})
 CRASH = re.compile(r"(?:.*?: )?(.+?\.swift):([0-9]{1,7}): (Fatal error|Precondition failed|Assertion failed)(?:: (.*))?")
 # Swift's backtracer on Linux: `💣 Program crashed: Aborted at 0x…`, then frames such as
 # `5 0x… closure #1 in FooTests.testBar() + 12 in MayCoreTests at /path/FooTests.swift:42:9`.
-PROGRAM_CRASHED = re.compile(r"💣 Program crashed: (.+?)(?: at 0x[0-9a-f]+)?")
+# Swift's backtracer marks the crash with 💣 on a terminal and with "*** … ***" when its output is not one (a CI log),
+# as on may-app #2779 at 8f864c8a.
+PROGRAM_CRASHED = re.compile(r"(?:💣|\*\*\*) Program crashed: (.+?)(?: at 0x[0-9a-f]+)?(?: \*\*\*)?")
 FRAME = re.compile(r"[0-9]{1,4}\s+(?:\[[a-z]+\]\s+)?(?:0x[0-9a-f]+\s+)?(.+?) in \S+ at (/\S+?\.swift):([0-9]{1,7})(?::[0-9]{1,7})?")
 SIGNAL = re.compile(r"error: Exited with (?:unexpected )?signal code ([0-9]{1,3})")
 XCTEST_STARTED = re.compile(r"Test Case '(?:-\[)?([\w. ]+?)\]?' started(?: at .*)?\.?")

@@ -316,6 +316,28 @@ class RunTests(unittest.TestCase):
         message = failures["failures"][0]["message"]
         self.assertIn("swift test list exited with 64 and named no test; its last lines: error: unknown option", message)
 
+    def test_a_plain_text_backtrace_names_the_crashing_frame(self):
+        """may-app #2779 at 8f864c8a: in a CI log the backtracer writes *** Program crashed: … *** (no 💣), exit 1."""
+        root = str(self.source)
+        trace = ("*** Signal 6: Backtracing from 0x00007fab9b29eb2c... done ***\n\n"
+                 "*** Program crashed: Aborted at 0x00007fab9b29eb2c ***\n\nThread 0 crashed:\n\n"
+                 "0      0x00007fab9b29eb2c __pthread_kill_implementation + 284 in libc.so.6\n"
+                 f"4 [ra] 0x000055d1c2f0a1b4 static Catalog.shared + 52 in MayCorePackageTests.xctest at "
+                 f"{root}/ios/MayCore/Sources/MayCore/Catalog.swift:9:28\n\nBacktrace took 0.57s\n")
+
+        def run_tool(argv, log, cwd, deadline):
+            argv = argv[argv.index("swift"):]
+            with log.open("a") as stream:
+                if argv[:2] == ["swift", "build"]:
+                    stream.write("Build complete!\n")
+                    return 0
+                stream.write(trace)
+                return 1
+        _, _, failures = self.run_it(self.commit(), run_tool)
+        entry = failures["failures"][0]
+        self.assertEqual(entry["at"], "ios/MayCore/Sources/MayCore/Catalog.swift:9")
+        self.assertEqual(entry["message"], "Program crashed: Aborted in static Catalog.shared")
+
     def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
         crash = "error: Exited with unexpected signal code 6\n"
 
