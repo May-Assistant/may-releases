@@ -281,6 +281,25 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(entry["test"])
         self.assertIn("did not recur when each of 2 listed suites ran alone", entry["message"])
 
+    def test_a_binary_that_crashes_while_listing_its_tests_is_called_a_start_up_crash(self):
+        crash = "error: Exited with unexpected signal code 6\n"
+
+        def run_tool(argv, log, cwd, deadline):
+            argv = argv[argv.index("swift"):]
+            with log.open("a") as stream:
+                if argv[:2] == ["swift", "build"]:
+                    stream.write("Build complete!\n")
+                    return 0
+                stream.write(crash)
+                return 134
+        out, _, failures = self.run_it(self.commit(), run_tool)
+        self.assertIn("May iOS core: placing a crash that named no test listed 0 suites and ran 0 of them or their "
+                      "tests alone", out.splitlines())
+        entry = failures["failures"][0]
+        self.assertIsNone(entry["test"])
+        self.assertIn("crashes even when only listing its tests", entry["message"])
+        self.assertIn("at start-up", entry["message"])
+
     def test_a_suite_that_only_crashes_as_a_whole_is_named(self):
         crash = "error: Exited with unexpected signal code 6\n"
 

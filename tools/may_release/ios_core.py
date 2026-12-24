@@ -73,7 +73,7 @@ LISTED = re.compile(r"([\w.]+)/(\S.*)")
 LOG, OUTCOME, FAILURES = "ios-core.log", "ios-core-result.json", "ios-core-failures.json"
 RESULTS = ("passed", "failed", "timeout")
 STAGES = ("build", "tests")
-MAX_FAILURES, MAX_NAME, MAX_MESSAGE = 100, 200, 300
+MAX_FAILURES, MAX_NAME, MAX_MESSAGE = 100, 200, 400
 MARKER = "may-ios-core-pr"
 # A dependency would be fetched from the network by the pull request's own manifest; MayCore has none.
 DEPENDENCY = re.compile(r"\.package\s*\(")
@@ -238,6 +238,14 @@ def locate_crash(log, package, scratch, roots, deadline):
     status, text = logged(log, LIST + scratch, package, deadline)
     suites = listed_tests(text) if status == 0 else {}
     runs = 0
+    if status and not suites:
+        listing = crashed(text, roots)
+        if listing:
+            entry = listing[0]
+            entry["message"] = clean(f"{entry['message']}; the test binary crashes even when only listing its tests "
+                                     "(swift test list), so the crash is at start-up (a global or static initializer, "
+                                     "or test discovery), not inside a test", roots, MAX_MESSAGE)
+            return entry, 0, 0
 
     def crashes(pattern):
         nonlocal runs
