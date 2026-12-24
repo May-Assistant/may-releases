@@ -206,7 +206,7 @@ class RunTests(Fixture):
         self.assertEqual(outcome["gradle"], "timeout")
         self.assertEqual(failures["failures"][:1], [{
             "suite": "playground", "test": "io.may.ChipsTest > chipsLoad", "kind": "hang",
-            "message": "still running when Gradle reached its 25-minute limit, in io.may.Chips.waitForever",
+            "message": "still running when Gradle reached its 25-minute limit, in Chips.waitForever",
             "at": "android/app/src/main/java/io/may/Chips.kt:12"}])
         self.assertNotIn("ChipsTest", out.getvalue(), "nothing from the dump reaches the public log")
         self.assertNotIn("Chips.kt", out.getvalue())
@@ -221,15 +221,15 @@ class RunTests(Fixture):
                 "\t- parking to wait for  <0x00000000ffd1> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n"
                 "\tat io.may.MayPush.keep(MayPush.kt:40)\n\tat io.may.PushTest.keepsTwice(PushTest.kt:22)\n\n"
                 "   Locked ownable synchronizers:\n\t- None\n\n"
-                '"DefaultDispatcher-worker-3" #31 daemon prio=5\n   java.lang.Thread.State: TIMED_WAITING (sleeping)\n'
+                '"DefaultDispatcher-worker-3 @coroutine#63669" #31 daemon prio=5\n   java.lang.Thread.State: TIMED_WAITING (sleeping)\n'
                 "\tat java.lang.Thread.sleep(Native Method)\n\tat io.may.MayPush.flush(MayPush.kt:77)\n\n"
                 "   Locked ownable synchronizers:\n\t- <0x00000000ffd1> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n")
         roots = [str(source)]
         [entry] = android_unit.hung_tests(dump, source, {}, roots)
         self.assertEqual(entry["test"], "io.may.PushTest > keepsTwice")
         self.assertEqual(entry["at"], "android/app/src/main/java/io/may/MayPush.kt:40")
-        self.assertIn('held by thread "DefaultDispatcher-worker-3" in io.may.MayPush.flush (MayPush.kt:77)',
-                      entry["message"])
+        self.assertEqual(entry["message"], "still running when Gradle reached its 25-minute limit, in MayPush.keep; "
+                         'its lock is held by thread "DefaultDispatcher-worker-3" in MayPush.flush (MayPush.kt:77)')
 
     def test_quiet_dumps_while_the_tool_still_runs_then_stops_its_whole_group(self):
         log = self.root / "q.log"
