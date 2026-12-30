@@ -113,6 +113,7 @@ ASC_UPLOAD_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
 # Every secret any May release step can hold. Each step names the subset it may
 # see; a step that finds any other one present refuses to run.
 SECRET_NAMES = (
+    "MAC_TEST_BUILD_PASSPHRASE",
     "MAY_APP_READ_KEY", "MAY_DS_READ_KEY",
     "MAY_ANDROID_KEYSTORE_BASE64", "MAY_ANDROID_STORE_PASSWORD", "MAY_ANDROID_KEY_PASSWORD",
     "MAY_PLAY_JSON",

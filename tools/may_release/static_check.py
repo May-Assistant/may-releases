@@ -292,6 +292,8 @@ WORKFLOW_MINTS = {
     # nothing; the read token is minted in pull, the comment token in post.
     "ds-tests-pr.yml": {"pull": ("ci-ds-read",), "early": ("ci-ds-comment",), "post": ("ci-ds-comment", "ci-ds-status")},
     "ds-tests-schedule.yml": {"pick": ("ci-ds-read",)},
+    "macos-app-pr.yml": {"pull": ("ci-read",), "post": ("ci-comment",)},
+    "macos-test-build.yml": {"pull": ("ci-read",), "post": ("ci-comment",)},
 }
 FIRST_CHECKOUT = "      - uses: " + CHECKOUT + " # v4\n        with:\n          persist-credentials: false\n"
 # review.py's schedule passes over heads whose STARTED marker is the token's own user's; an installation token has no
@@ -320,6 +322,8 @@ COMMENT_SLUG_POSTS = {
     # Coordinator, 22 Dec: the early job posts the suites with no Mac first; post edits that comment in place.
     ("ds-tests-pr.yml", "early"): ("ci-ds-comment",
                                    'ds_tests.py post --ds-sha "$MAY_DS_SHA" --pr-number "$MAY_DS_PR" --early\n'),
+    ("macos-app-pr.yml", "post"): ("ci-comment", "macos_errors.py post --mode test "),
+    ("macos-test-build.yml", "post"): ("ci-comment", "macos_errors.py post --mode archive "),
 }
 
 
