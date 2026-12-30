@@ -3658,6 +3658,395 @@ def review_tool_problems(root):
     return found
 
 
+# May Mac workflows: the same admission, pull request check and exact fetch as native-compile-pr.yml. Both run
+# pinned XcodeGen through macos_app.py with no secret. Only the test build uploads the app, encrypted, after encryption
+# succeeded; both hand failures to a fresh post job as one encrypted file. The two are pinned in full below, section by
+# section (comments and blank lines aside), after with_app_tokens removes and checks their token mints.
+MACOS_WORKFLOWS = {
+    "macos-app-pr.yml": r'''name: May Mac app at a may-app pull request head (compile, unit tests; pass or fail and counts only)
+run-name: 'May Mac app for may-app #${{ inputs.pr_number }} at ${{ inputs.source_sha }}'
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open May-Assistant/may-app pull request against main or another may-app branch it is stacked on (not from a fork)
+        required: true
+        type: string
+      source_sha:
+        description: That pull request's current 40-character head commit
+        required: true
+        type: string
+      runner:
+        description: macOS label - macos-15 (the default) or macos-26 when macos-15 has no capacity
+        required: false
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+        default: macos-15
+permissions:
+  contents: read
+concurrency:
+  group: may-macos-app-pr-${{ inputs.pr_number }}
+  cancel-in-progress: false
+jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      environment: ${{ steps.gate.outputs.environment }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+        run: python3 -I -S -B tools/may_release/gate.py --action compile-pr --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+  pull:
+    needs: admission
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.admission.outputs.environment }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check the pull request head and environment before fetching
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAY_APP_PR_READ_TOKEN: ${{ secrets.MAY_APP_PR_READ_TOKEN }}
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+        run: python3 -I -S -B tools/may_release/gate.py --action compile-pr --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER" --check-pull
+  native:
+    needs: [admission, pull]
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ needs.admission.outputs.environment }}
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned age
+        run: python3 -I -S -B tools/may_release/toolchain.py age
+      - name: Fetch the pull request head quietly
+        env:
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_APP_READ_KEY: ${{ secrets.MAY_APP_READ_KEY }}
+          MAY_DS_READ_KEY: ${{ secrets.MAY_DS_READ_KEY }}
+        run: python3 -I -S -B tools/may_release/prepare.py --platform ios --target playground --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Install pinned XcodeGen, generate and compile the Mac project, and run its tests
+        run: python3 -I -S -B tools/may_release/macos_app.py test
+      - name: Seal the errors for the private may-app pull request
+        id: seal-errors
+        if: ${{ failure() }}
+        env:
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_RENDERS_RECIPIENT: ${{ vars.MAY_RENDERS_RECIPIENT }}
+        run: python3 -I -S -B tools/may_release/macos_errors.py seal --mode test --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Upload only the encrypted errors
+        if: ${{ failure() && steps.seal-errors.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: may-macos-errors-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/may-macos-errors-sealed/macos-errors.age
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove private source, logs and products
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-design-system" "$RUNNER_TEMP/may-private" "$RUNNER_TEMP/may-derived" "$RUNNER_TEMP/may-packages" "$RUNNER_TEMP/may-macos-app" "$RUNNER_TEMP/may-macos-errors-sealed" "$RUNNER_TEMP/may-tools"
+  post:
+    needs: [admission, native]
+    if: ${{ !cancelled() && needs.admission.result == 'success' && needs.native.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.admission.outputs.environment }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned age
+        run: python3 -I -S -B tools/may_release/toolchain.py age
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: may-macos-errors-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/may-macos-errors-download
+      - name: Decrypt and check the compile record
+        env:
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_RENDERS_RECIPIENT: ${{ vars.MAY_RENDERS_RECIPIENT }}
+          MAY_RENDERS_DECRYPT_KEY: ${{ secrets.MAY_RENDERS_DECRYPT_KEY }}
+        run: python3 -I -S -B tools/may_release/macos_errors.py open --mode test --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Post the errors on the may-app pull request, never in this log
+        env:
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_APP_PR_COMMENT_TOKEN: ${{ secrets.MAY_APP_PR_COMMENT_TOKEN }}
+        run: python3 -I -S -B tools/may_release/macos_errors.py post --mode test --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Remove the decrypted record
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/may-private" "$RUNNER_TEMP/may-macos-errors-download" "$RUNNER_TEMP/may-tools"
+''',
+    "macos-test-build.yml": r'''name: May Mac unsigned staging test build (ad-hoc Release .app zip)
+run-name: 'May Mac test build for may-app #${{ inputs.pr_number }} at ${{ inputs.source_sha }}'
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open May-Assistant/may-app pull request against main or another may-app branch it is stacked on (not from a fork)
+        required: true
+        type: string
+      source_sha:
+        description: That pull request's current 40-character head commit
+        required: true
+        type: string
+      runner:
+        description: macOS label - macos-15 (the default) or macos-26 when macos-15 has no capacity
+        required: false
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+        default: macos-15
+permissions:
+  contents: read
+concurrency:
+  group: may-macos-test-build-${{ inputs.pr_number }}
+  cancel-in-progress: false
+jobs:
+  admission:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      environment: ${{ steps.gate.outputs.environment }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+        run: python3 -I -S -B tools/may_release/gate.py --action compile-pr --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+  pull:
+    needs: admission
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.admission.outputs.environment }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check the pull request head and environment before fetching
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAY_APP_PR_READ_TOKEN: ${{ secrets.MAY_APP_PR_READ_TOKEN }}
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+        run: python3 -I -S -B tools/may_release/gate.py --action compile-pr --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER" --check-pull
+      - name: Require the test build encryption passphrase before using a Mac
+        env:
+          MAC_TEST_BUILD_PASSPHRASE: ${{ secrets.MAC_TEST_BUILD_PASSPHRASE }}
+        run: python3 -I -S -B tools/may_release/macos_app.py check-passphrase
+  native:
+    needs: [admission, pull]
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ needs.admission.outputs.environment }}
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned age
+        run: python3 -I -S -B tools/may_release/toolchain.py age
+      - name: Fetch the pull request head quietly
+        env:
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_APP_READ_KEY: ${{ secrets.MAY_APP_READ_KEY }}
+          MAY_DS_READ_KEY: ${{ secrets.MAY_DS_READ_KEY }}
+        run: python3 -I -S -B tools/may_release/prepare.py --platform ios --target playground --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Install pinned XcodeGen, generate the project, and privately package the Mac app
+        run: python3 -I -S -B tools/may_release/macos_app.py archive
+      - name: Encrypt the Mac app with the repository passphrase
+        id: encrypt
+        env:
+          MAC_TEST_BUILD_PASSPHRASE: ${{ secrets.MAC_TEST_BUILD_PASSPHRASE }}
+        run: python3 -I -S -B tools/may_release/macos_app.py encrypt
+      - name: Upload only the encrypted Mac app
+        if: ${{ success() && steps.encrypt.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: may-mac-staging-${{ inputs.source_sha }}
+          path: ${{ runner.temp }}/may-macos-app/May-mac-staging.zip.enc
+          if-no-files-found: error
+          retention-days: 3
+      - name: Seal the errors for the private may-app pull request
+        id: seal-errors
+        if: ${{ failure() }}
+        env:
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_RENDERS_RECIPIENT: ${{ vars.MAY_RENDERS_RECIPIENT }}
+        run: python3 -I -S -B tools/may_release/macos_errors.py seal --mode archive --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Upload only the encrypted errors
+        if: ${{ failure() && steps.seal-errors.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: may-macos-errors-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/may-macos-errors-sealed/macos-errors.age
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove private source, logs and products
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-design-system" "$RUNNER_TEMP/may-private" "$RUNNER_TEMP/may-derived" "$RUNNER_TEMP/may-packages" "$RUNNER_TEMP/may-macos-app" "$RUNNER_TEMP/may-macos-errors-sealed" "$RUNNER_TEMP/may-tools"
+  post:
+    needs: [admission, native]
+    if: ${{ !cancelled() && needs.admission.result == 'success' && needs.native.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.admission.outputs.environment }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned age
+        run: python3 -I -S -B tools/may_release/toolchain.py age
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: may-macos-errors-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/may-macos-errors-download
+      - name: Decrypt and check the compile record
+        env:
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_RENDERS_RECIPIENT: ${{ vars.MAY_RENDERS_RECIPIENT }}
+          MAY_RENDERS_DECRYPT_KEY: ${{ secrets.MAY_RENDERS_DECRYPT_KEY }}
+        run: python3 -I -S -B tools/may_release/macos_errors.py open --mode archive --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Post the errors on the may-app pull request, never in this log
+        env:
+          MAY_SOURCE_SHA: ${{ inputs.source_sha }}
+          MAY_PR_NUMBER: ${{ inputs.pr_number }}
+          MAY_APP_PR_COMMENT_TOKEN: ${{ secrets.MAY_APP_PR_COMMENT_TOKEN }}
+        run: python3 -I -S -B tools/may_release/macos_errors.py post --mode archive --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
+      - name: Remove the decrypted record
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/may-private" "$RUNNER_TEMP/may-macos-errors-download" "$RUNNER_TEMP/may-tools"
+''',
+}
+
+
+def macos_clean(text):
+    return "\n".join(line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")) + "\n"
+
+
+def macos_workflow_problems(text, filename):
+    text = macos_clean(text)
+    expected = MACOS_WORKFLOWS[filename]
+    name = filename + ": "
+    found = []
+    prefix = lambda value: value.partition("\njobs:\n")[0]
+    jobs = lambda value: re.findall(r"(?m)^  (.+):\s*$", value.partition("\njobs:\n")[2])
+
+    if prefix(text) != prefix(expected):
+        found.append(name + "is not exactly the read-only manual dispatch with its Mac runner choices and concurrency group")
+    if jobs(text) != jobs(expected):
+        found.append(name + "jobs are not exactly admission, pull, native and post")
+    if any(job_steps(text, job)[0] != job_steps(expected, job)[0] for job in jobs(expected)):
+        found.append(name + "a job's runner, dependencies, permissions, environment, condition or timeout differs")
+    if uses_in(text) != uses_in(expected):
+        found.append(name + "actions are not exactly the pinned checkout and artifact actions")
+
+    def artifact(chunk):
+        return "upload-artifact@" in chunk or "download-artifact@" in chunk
+
+    for job in jobs(expected):
+        actual_steps = [chunk for _, chunk in job_steps(text, job)[1]]
+        wanted_steps = [chunk for _, chunk in job_steps(expected, job)[1]]
+        if [chunk for chunk in actual_steps if artifact(chunk)] != [chunk for chunk in wanted_steps if artifact(chunk)]:
+            found.append(name + job + " does not transfer exactly the encrypted files under their conditions and retention")
+        if job == "admission" and actual_steps != wanted_steps:
+            found.append(name + "admission does not run exactly the admission gate")
+        if job == "pull" and actual_steps != wanted_steps:
+            found.append(name + "pull does not check exactly the pull request head and any required encryption passphrase")
+        if job == "native":
+            build = lambda steps: [chunk for chunk in steps if not artifact(chunk)]
+            if build(actual_steps) != build(wanted_steps):
+                found.append(name + "native does not exactly install, fetch the selected commit, build without secrets, "
+                             "encrypt, seal failures and always clean up")
+        if job == "post" and actual_steps != wanted_steps:
+            found.append(name + "post is not exactly the separate job that posts errors to the private pull request")
+    if secrets_in(text) != secrets_in(expected) or env_entries(text) != env_entries(expected):
+        found.append(name + "secrets or environment entries differ from those of their own steps")
+    commands = lambda value: re.findall(r"(?m)^\s+(?:-\s+)?run:[ \t]*(.*)$", value)
+    if commands(text) != commands(expected):
+        found.append(name + "commands differ from the pinned Mac workflow commands")
+    if any(token in text for token in ("GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")):
+        found.append(name + "writes a step summary or carries a value between steps")
+    # The per-section checks above split artifact steps from other steps; keep their combined order as well.
+    for job in jobs(expected):
+        if [chunk for _, chunk in job_steps(text, job)[1]] != [chunk for _, chunk in job_steps(expected, job)[1]]:
+            if not any(item.startswith(name + job + " ") for item in found):
+                found.append(name + job + " steps are out of order")
+    if text != expected and not found:
+        found.append(name + "has content outside its workflow steps")
+    return found
+
+
+@with_app_tokens("macos-app-pr.yml")
+def macos_app_pr_workflow_problems(text):
+    return macos_workflow_problems(text, "macos-app-pr.yml")
+
+
+@with_app_tokens("macos-test-build.yml")
+def macos_test_build_workflow_problems(text):
+    return macos_workflow_problems(text, "macos-test-build.yml")
+
+
+def macos_control_problems(root):
+    found = []
+    for filename, check in (("macos-app-pr.yml", macos_app_pr_workflow_problems),
+                            ("macos-test-build.yml", macos_test_build_workflow_problems)):
+        path = root / ".github/workflows" / filename
+        if not path.is_file():
+            found.append(filename + ": workflow is missing")
+        else:
+            found += check(path.read_text())
+    return found
+
+
+
 def control_problems(root):
     found = []
     if assigned_literal(root / "tools/may_release/gate.py", "NO_REVIEWER_ACTIONS") != {"compile-pr", "ds-compile", "renders",
@@ -3721,6 +4110,7 @@ def control_problems(root):
     found += weekly_release_workflow_problems((flows / WEEKLY_RELEASE).read_text())
     found += weekly_release_tool_problems(root)
     found += testflight_notes_problems(root)
+    found += macos_control_problems(root)
     for name, text in (("native-compile-draft.yml", compile_workflow), ("store-release-draft.yml", store)):
         if "environment: ${{ needs.admission.outputs." not in text:
             found.append(f"{name}: protected environment is not chosen by admission")
