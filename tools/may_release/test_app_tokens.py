@@ -27,6 +27,8 @@ CHECKERS = {
     "may-ds-review.yml": static_check.ds_review_workflow_problems,
     "device-tests.yml": static_check.device_tests_workflow_problems,
     "testflight-feedback.yml": static_check.testflight_feedback_workflow_problems,
+    "macos-app-pr.yml": static_check.macos_app_pr_workflow_problems,
+    "macos-test-build.yml": static_check.macos_test_build_workflow_problems,
     "ds-tests-pr.yml": static_check.ds_tests_workflow_problems,
     "ds-tests-schedule.yml": static_check.ds_tests_schedule_workflow_problems,
 }
@@ -169,7 +171,8 @@ class MintMutationTests(unittest.TestCase):
                           ("ios-core-pr.yml", "core"), ("native-compile-pr.yml", "core"), ("ios-renders.yml", "publish"),
                           ("android-renders.yml", "publish"), ("ds-swift-compile.yml", "post"), ("ds-tests-pr.yml", "post"),
                           ("ds-tests-pr.yml", "early"), ("android-unit-pr.yml", "unit"), ("web-tests-pr.yml", "web"),
-                          ("backend-unit-pr.yml", "backend")},
+                          ("backend-unit-pr.yml", "backend"), ("macos-app-pr.yml", "post"),
+                          ("macos-test-build.yml", "post")},
                          "every post that dedupes on its head's marker")
         for (name, job), (step_id, run) in static_check.COMMENT_SLUG_POSTS.items():
             with self.subTest(workflow=name, job=job):
