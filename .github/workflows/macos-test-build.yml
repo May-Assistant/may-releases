@@ -71,10 +71,8 @@ jobs:
           MAY_SOURCE_SHA: ${{ inputs.source_sha }}
           MAY_PR_NUMBER: ${{ inputs.pr_number }}
         run: python3 -I -S -B tools/may_release/gate.py --action compile-pr --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER" --check-pull
-      - name: Require the test build encryption passphrase before using a Mac
-        env:
-          MAC_TEST_BUILD_PASSPHRASE: ${{ secrets.MAC_TEST_BUILD_PASSPHRASE }}
-        run: python3 -I -S -B tools/may_release/macos_app.py check-passphrase
+      - name: Require the test build public encryption key before using a Mac
+        run: python3 -I -S -B tools/may_release/macos_app.py check-recipient
   native:
     needs: [admission, pull]
     runs-on: ${{ inputs.runner }}
@@ -98,17 +96,15 @@ jobs:
         run: python3 -I -S -B tools/may_release/prepare.py --platform ios --target playground --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
       - name: Install pinned XcodeGen, generate the project, and privately package the Mac app
         run: python3 -I -S -B tools/may_release/macos_app.py archive
-      - name: Encrypt the Mac app with the repository passphrase
+      - name: Encrypt the Mac app to the committed public key, with no secret
         id: encrypt
-        env:
-          MAC_TEST_BUILD_PASSPHRASE: ${{ secrets.MAC_TEST_BUILD_PASSPHRASE }}
         run: python3 -I -S -B tools/may_release/macos_app.py encrypt
       - name: Upload only the encrypted Mac app
         if: ${{ success() && steps.encrypt.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: may-mac-staging-${{ inputs.source_sha }}
-          path: ${{ runner.temp }}/may-macos-app/May-mac-staging.zip.enc
+          path: ${{ runner.temp }}/may-macos-app/May-mac-staging.zip.age
           if-no-files-found: error
           retention-days: 3
       - name: Seal the errors for the private may-app pull request

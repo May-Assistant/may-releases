@@ -3868,10 +3868,8 @@ jobs:
           MAY_SOURCE_SHA: ${{ inputs.source_sha }}
           MAY_PR_NUMBER: ${{ inputs.pr_number }}
         run: python3 -I -S -B tools/may_release/gate.py --action compile-pr --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER" --check-pull
-      - name: Require the test build encryption passphrase before using a Mac
-        env:
-          MAC_TEST_BUILD_PASSPHRASE: ${{ secrets.MAC_TEST_BUILD_PASSPHRASE }}
-        run: python3 -I -S -B tools/may_release/macos_app.py check-passphrase
+      - name: Require the test build public encryption key before using a Mac
+        run: python3 -I -S -B tools/may_release/macos_app.py check-recipient
   native:
     needs: [admission, pull]
     runs-on: ${{ inputs.runner }}
@@ -3895,17 +3893,15 @@ jobs:
         run: python3 -I -S -B tools/may_release/prepare.py --platform ios --target playground --source-sha "$MAY_SOURCE_SHA" --pr-number "$MAY_PR_NUMBER"
       - name: Install pinned XcodeGen, generate the project, and privately package the Mac app
         run: python3 -I -S -B tools/may_release/macos_app.py archive
-      - name: Encrypt the Mac app with the repository passphrase
+      - name: Encrypt the Mac app to the committed public key, with no secret
         id: encrypt
-        env:
-          MAC_TEST_BUILD_PASSPHRASE: ${{ secrets.MAC_TEST_BUILD_PASSPHRASE }}
         run: python3 -I -S -B tools/may_release/macos_app.py encrypt
       - name: Upload only the encrypted Mac app
         if: ${{ success() && steps.encrypt.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: may-mac-staging-${{ inputs.source_sha }}
-          path: ${{ runner.temp }}/may-macos-app/May-mac-staging.zip.enc
+          path: ${{ runner.temp }}/may-macos-app/May-mac-staging.zip.age
           if-no-files-found: error
           retention-days: 3
       - name: Seal the errors for the private may-app pull request
@@ -3966,16 +3962,50 @@ jobs:
 ''',
 }
 
+MACOS_TEST_RECIPIENT = "age1j9m6k4d6nxwj392s92ejak6hlym7qtvcf8tdenw2uw44l4h7cp0quw9qa5"
 
 def macos_clean(text):
     return "\n".join(line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")) + "\n"
+
+
+# All expressions in the native job are checked, including indexed and whole-object secret access.
+# The only exception is the exact initial fetch of private source with two read-only deploy keys,
+# before any app code runs, as in native-compile-pr.yml. This public repository cannot transfer private source
+# between jobs without encrypting it, and a job with no credential could not decrypt or fetch that source.
+MACOS_CREDENTIAL = re.compile(
+    r"(?i)\bsecrets\b|\bGITHUB_TOKEN\b|\bACTIONS_RUNTIME_TOKEN\b|\bACTIONS_ID_TOKEN_REQUEST_TOKEN\b"
+    r"|\bgithub\s*(?:\.\s*token|\[)|\bneeds\s*(?:\.|\[)")
+
+
+def macos_build_secret_problems(text, filename):
+    text = macos_clean(text)
+    header, steps = job_steps(text, "native")
+    wanted = [chunk for name, chunk in job_steps(MACOS_WORKFLOWS[filename], "native")[1]
+              if name == "Fetch the pull request head quietly"]
+    problems = []
+    environment = "    environment: " + "$" + "{{ needs.admission.outputs.environment }}"
+    header = "\n".join(line if line != environment else "" for line in header.splitlines())
+    if MACOS_CREDENTIAL.search(text.partition("\njobs:\n")[0]) or MACOS_CREDENTIAL.search(header):
+        problems.append(filename + ": native build job settings reference a secret or another job's output")
+    fetched = False
+    building = False
+    for name, chunk in steps:
+        if "macos_app.py" in chunk:
+            building = True
+        if not MACOS_CREDENTIAL.search(chunk):
+            continue
+        if not building and not fetched and name == "Fetch the pull request head quietly" and [chunk] == wanted:
+            fetched = True
+            continue
+        problems.append(filename + ": native build job references a secret outside its initial private source fetch")
+    return problems
 
 
 def macos_workflow_problems(text, filename):
     text = macos_clean(text)
     expected = MACOS_WORKFLOWS[filename]
     name = filename + ": "
-    found = []
+    found = list(macos_build_secret_problems(text, filename))
     prefix = lambda value: value.partition("\njobs:\n")[0]
     jobs = lambda value: re.findall(r"(?m)^  (.+):\s*$", value.partition("\njobs:\n")[2])
 
@@ -3999,7 +4029,7 @@ def macos_workflow_problems(text, filename):
         if job == "admission" and actual_steps != wanted_steps:
             found.append(name + "admission does not run exactly the admission gate")
         if job == "pull" and actual_steps != wanted_steps:
-            found.append(name + "pull does not check exactly the pull request head and any required encryption passphrase")
+            found.append(name + "pull does not check exactly the pull request head and any required encryption public key")
         if job == "native":
             build = lambda steps: [chunk for chunk in steps if not artifact(chunk)]
             if build(actual_steps) != build(wanted_steps):
@@ -4034,6 +4064,14 @@ def macos_test_build_workflow_problems(text):
     return macos_workflow_problems(text, "macos-test-build.yml")
 
 
+def macos_public_key_ok(root):
+    key = root / "tools/may_release/artifact_keys/may-mac-test.age.pub"
+    try:
+        return key.is_file() and not key.is_symlink() and key.read_text().strip() == MACOS_TEST_RECIPIENT
+    except (OSError, UnicodeError):
+        return False
+
+
 def macos_control_problems(root):
     found = []
     for filename, check in (("macos-app-pr.yml", macos_app_pr_workflow_problems),
@@ -4043,6 +4081,8 @@ def macos_control_problems(root):
             found.append(filename + ": workflow is missing")
         else:
             found += check(path.read_text())
+    if not macos_public_key_ok(root):
+        found.append("macos-test-build.yml: Mac test build public key is missing or differs from the committed public key")
     return found
 
 

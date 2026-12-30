@@ -146,7 +146,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate.SIGN_ONLY_RECIPIENT, "may-android-console-upload")
         self.assertIsNone(gate.artifact_recipient(gate.SIGN_ONLY_RECIPIENT))
         self.assertEqual(sorted(p.name for p in gate.ARTIFACT_KEYS.iterdir()),
-                         sorted(e + ".age.pub" for e in list(expected) + [gate.SIGN_ONLY_RECIPIENT]))
+                         sorted(e + ".age.pub" for e in list(expected) + [gate.SIGN_ONLY_RECIPIENT, "may-mac-test"]))
 
     def test_placeholder_artifact_key_denies_before_any_request(self):
         with tempfile.TemporaryDirectory() as directory:

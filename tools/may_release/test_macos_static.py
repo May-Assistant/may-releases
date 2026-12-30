@@ -69,7 +69,7 @@ class MacosStaticTests(unittest.TestCase):
     def test_pull_request_check_and_passphrase_precheck(self):
         message = "pull does not check exactly"
         self.each(" --check-pull", "", message)
-        self.refused(BUILD, "macos_app.py check-passphrase", "macos_app.py test", message)
+        self.refused(BUILD, "macos_app.py check-recipient", "macos_app.py test", message)
 
     def test_native_build_and_cleanup(self):
         message = "native does not exactly install"
@@ -81,7 +81,7 @@ class MacosStaticTests(unittest.TestCase):
 
     def test_only_encrypted_artifacts(self):
         message = "does not transfer exactly the encrypted files"
-        self.refused(BUILD, "/may-macos-app/May-mac-staging.zip.enc", "/may-private/May-mac-staging.zip", message)
+        self.refused(BUILD, "/may-macos-app/May-mac-staging.zip.age", "/may-private/May-mac-staging.zip", message)
         self.refused(BUILD, "retention-days: 3", "retention-days: 7", message)
         self.refused(BUILD, "steps.encrypt.outcome == 'success'", "true", message)
         self.each("/may-macos-errors-sealed/macos-errors.age", "/may-private/macos-app.log", message)
@@ -138,6 +138,64 @@ class MacosStaticTests(unittest.TestCase):
                 found = CHECKERS[name](workflow(name).replace("\njobs:\n", "\njobs:\n    stray: value\n", 1))
                 self.assertTrue(any("has content outside" in p for p in found), found)
 
+    def test_build_job_refuses_added_secrets(self):
+        outside = "native build job references a secret outside its initial private source fetch"
+        settings = "native build job settings reference a secret or another job's output"
+        values = ("secrets.MAY_APP_READ_KEY", "secrets.NEW_SECRET", "secrets['NEW_SECRET']",
+                  "toJSON(secrets)", "SECRETS.NEW_SECRET", "github.token",
+                  "needs.pull.outputs.token")
+        for name, check in CHECKERS.items():
+            text = workflow(name)
+            start = text.index("\n  native:\n")
+            end = text.index("\n  post:\n")
+            native = text[start:end]
+            mode = "test" if name == TESTS else "archive"
+            build = "        run: python3 -I -S -B tools/may_release/macos_app.py " + mode + "\n"
+            for value in values:
+                with self.subTest(workflow=name, value=value):
+                    changed = native.replace(build, "        env:\n          EXTRA: " + expr(value) + "\n" + build, 1)
+                    found = check(text[:start] + changed + text[end:])
+                    self.assertTrue(any(outside in p for p in found), found)
+            for marker in ("    timeout-minutes: 55\n",):
+                with self.subTest(workflow=name, level="job"):
+                    changed = native.replace(marker, marker + "    env:\n      EXTRA: " + expr("secrets.NEW_SECRET") + "\n", 1)
+                    found = check(text[:start] + changed + text[end:])
+                    self.assertTrue(any(settings in p for p in found), found)
+            with self.subTest(workflow=name, level="workflow"):
+                changed = text.replace("\njobs:\n", "\nenv:\n  EXTRA: " + expr("secrets.NEW_SECRET") + "\njobs:\n", 1)
+                self.assertTrue(any(settings in p for p in check(changed)), check(changed))
+            with self.subTest(workflow=name, level="fetch"):
+                marker = "          MAY_APP_READ_KEY: " + expr("secrets.MAY_APP_READ_KEY") + "\n"
+                self.assertIn(marker, native)
+                changed = native.replace(marker, marker + "          EXTRA: " + expr("secrets.NEW_SECRET") + "\n", 1)
+                found = check(text[:start] + changed + text[end:])
+                self.assertTrue(any(outside in p for p in found), found)
+            with self.subTest(workflow=name, level="extra step"):
+                changed = native.rstrip("\n") + "\n      - name: Extra\n        env:\n          EXTRA: " + expr("secrets.NEW_SECRET") + "\n        run: echo ok\n"
+                self.assertTrue(any(outside in p for p in check(text[:start] + changed + text[end:])))
+        self.refused(BUILD, "        id: encrypt\n",
+                     "        id: encrypt\n        env:\n          EXTRA: " + expr("secrets.NEW_SECRET") + "\n", outside)
+
+    def test_committed_public_key_is_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            for name in CHECKERS:
+                (root / ".github/workflows" / name).write_text(workflow(name))
+            key = root / "tools/may_release/artifact_keys/may-mac-test.age.pub"
+            key.parent.mkdir(parents=True)
+            message = "macos-test-build.yml: Mac test build public key is missing or differs from the committed public key"
+            self.assertEqual(static_check.macos_control_problems(root), [message])
+            original = ROOT / "tools/may_release/artifact_keys/may-mac-test.age.pub"
+            key.write_text(original.read_text())
+            self.assertEqual(static_check.macos_control_problems(root), [])
+            other = ROOT / "tools/may_release/artifact_keys/may-ios-internal.age.pub"
+            key.write_text(other.read_text())
+            self.assertEqual(static_check.macos_control_problems(root), [message])
+            key.unlink()
+            key.symlink_to(original)
+            self.assertEqual(static_check.macos_control_problems(root), [message])
+
     def test_tokens(self):
         for name, check in CHECKERS.items():
             with self.subTest(workflow=name):
@@ -153,6 +211,9 @@ class MacosStaticTests(unittest.TestCase):
             (root / ".github/workflows").mkdir(parents=True)
             for name in CHECKERS:
                 (root / ".github/workflows" / name).write_text(workflow(name))
+            key = root / "tools/may_release/artifact_keys/may-mac-test.age.pub"
+            key.parent.mkdir(parents=True)
+            key.write_text((ROOT / "tools/may_release/artifact_keys/may-mac-test.age.pub").read_text())
             self.assertEqual(static_check.macos_control_problems(root), [])
             for name in CHECKERS:
                 path = root / ".github/workflows" / name

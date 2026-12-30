@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,12 +15,15 @@ import zipfile
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import compile as native
-from store import StoreError, child_env, runner_root
+from store import StoreError, child_env, require_step_secrets, runner_root
+import toolchain
 
-PASSPHRASE = "MAC_TEST_BUILD_PASSPHRASE"
+RECIPIENT_FILE = Path(__file__).resolve().parent / "artifact_keys" / "may-mac-test.age.pub"
+AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
+AGE_HEADER = b"age-encryption.org/v1\n"
 DEVELOPER = Path("/Applications/Xcode_26.3.app/Contents/Developer")
 ARCHIVE = "May-mac-staging.zip"
-ENCRYPTED = "May-mac-staging.zip.enc"
+ENCRYPTED = "May-mac-staging.zip.age"
 OUTCOME = "macos-app.json"
 LOG = "macos-app.log"
 STAGES = ("prepare", "xcode", "install", "generate", "build", "test", "package", "encrypt")
@@ -97,17 +101,21 @@ def remove(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def passphrase() -> str:
-    value = os.environ.get(PASSPHRASE, "")
-    if not value.strip():
-        raise MacAppError("MAC_TEST_BUILD_PASSPHRASE is missing; add it to may-releases secrets")
+def recipient() -> str:
+    try:
+        fd = os.open(RECIPIENT_FILE, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as fh:
+            value = fh.read(256).decode("ascii").strip()
+    except (OSError, UnicodeError):
+        raise MacAppError("The Mac test build public key is missing or unreadable; nothing will be uploaded") from None
+    if not AGE_RECIPIENT.fullmatch(value):
+        raise MacAppError("The Mac test build public key is not an age public key; nothing will be uploaded")
     return value
 
 
-def check_passphrase() -> None:
-    passphrase()
-    os.environ.pop(PASSPHRASE, None)
-    print("macos-test-build: encryption passphrase is set")
+def check_recipient() -> None:
+    recipient()
+    print("macos-test-build: encryption public key is set")
 
 
 def save(root: Path, ok: bool, mode: str, stage: str) -> None:
@@ -127,6 +135,13 @@ def execute(mode: str) -> int:
         if mode == "archive":
             remove(plain)
             remove(root / "may-macos-app")
+        try:
+            require_step_secrets(())
+            if mode == "archive":
+                recipient()
+        except (MacAppError, StoreError) as error:
+            print("::error::" + str(error.args[0]), file=sys.stderr)
+            raise
         build.prepare()
         if mode == "test":
             build.xcode("Debug", "build", ["CODE_SIGNING_ALLOWED=NO"])
@@ -162,8 +177,8 @@ def encrypt_archive() -> int:
     target = out / ENCRYPTED
     try:
         remove(out)
-        secret = passphrase()
-        os.environ.pop(PASSPHRASE, None)
+        require_step_secrets(())
+        public_key = recipient()
         try:
             outcome = json.loads((private / OUTCOME).read_text())
         except (OSError, ValueError):
@@ -177,16 +192,15 @@ def encrypt_archive() -> int:
         remove(partial)
         try:
             result = subprocess.run(
-                ["openssl", "enc", "-aes-256-cbc", "-salt", "-pbkdf2", "-iter", "200000", "-md", "sha256",
-                 "-in", str(plain), "-out", str(partial), "-pass", "env:" + PASSPHRASE],
-                env=child_env(**{PASSPHRASE: secret}), stdin=subprocess.DEVNULL,
+                [toolchain.tool_path("age", "age"), "-r", public_key, "-o", str(partial), str(plain)],
+                env=child_env(), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if result.returncode or not partial.is_file() or partial.is_symlink():
                 raise MacAppError("Mac app could not be encrypted")
             with partial.open("rb") as fh:
-                header = fh.read(16)
-            if len(header) != 16 or not header.startswith(b"Salted__"):
-                raise MacAppError("Encrypted Mac app is invalid")
+                header = fh.read(len(AGE_HEADER))
+            if header != AGE_HEADER:
+                raise MacAppError("Mac app encryption output is invalid")
             partial.chmod(0o600)
             partial.replace(target)
         finally:
@@ -194,13 +208,12 @@ def encrypt_archive() -> int:
     except (MacAppError, StoreError, OSError, subprocess.SubprocessError) as error:
         remove(out)
         save(root, False, "archive", "encrypt")
-        if isinstance(error, MacAppError):
+        if isinstance(error, (MacAppError, StoreError)):
             print("::error::" + error.args[0])
         else:
             print("::error::Mac app encryption failed; nothing will be uploaded")
         return 1
     finally:
-        os.environ.pop(PASSPHRASE, None)
         remove(plain)
     print("macos-test-build: pass")
     return 0
@@ -210,12 +223,12 @@ def main() -> int:
     action = sys.argv[1] if len(sys.argv) == 2 else ""
     if action in ("test", "archive"):
         return execute(action)
-    if action == "check-passphrase":
-        check_passphrase()
+    if action == "check-recipient":
+        check_recipient()
         return 0
     if action == "encrypt":
         return encrypt_archive()
-    print("usage: macos_app.py test|archive|check-passphrase|encrypt")
+    print("usage: macos_app.py test|archive|check-recipient|encrypt")
     return 2
 
 

@@ -21,7 +21,6 @@ from store import StoreError
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
-PASS = "test-only-passphrase-5841"
 TOKEN = "test-only-comment-token-5841"
 
 
@@ -66,6 +65,9 @@ class MacosAppTests(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ, {"PATH": os.environ.get("PATH", ""),
                                                     "RUNNER_TEMP": str(self.root)}, clear=True))
         stack.enter_context(patch.object(macos_app, "DEVELOPER", self.developer))
+        self.recipient_file = self.root / "test-recipient.age.pub"
+        self.recipient_file.write_text(self.recipient + chr(10))
+        stack.enter_context(patch.object(macos_app, "RECIPIENT_FILE", self.recipient_file))
         stack.enter_context(patch.object(macos_app.native, "XCODEGEN_SHA256",
                                          hashlib.sha256(self.generator).hexdigest()))
         stack.enter_context(patch("subprocess.run", side_effect=self.command))
@@ -88,8 +90,8 @@ class MacosAppTests(unittest.TestCase):
             stage = cmd[-1]
         elif cmd[0] == "ditto":
             stage = "package"
-        elif cmd[:2] == ["openssl", "enc"] and self.failure_stage == "encrypt":
-            Path(cmd[cmd.index("-out") + 1]).write_bytes(b"Salted__" + b"partial encrypted data")
+        elif cmd[0] == self.age and "-r" in cmd and self.failure_stage == "encrypt":
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(macos_app.AGE_HEADER + b"partial encrypted data")
             return done(1)
         if stage and self.failure_stage == stage:
             log = kw.get("stdout")
@@ -125,10 +127,7 @@ class MacosAppTests(unittest.TestCase):
         self.reset_generator()
         self.assertEqual(macos_app.execute("archive"), 0, self.output.getvalue())
 
-    def encrypt(self, value=PASS):
-        os.environ.pop(macos_app.PASSPHRASE, None)
-        if value is not None:
-            os.environ[macos_app.PASSPHRASE] = value
+    def encrypt(self):
         return macos_app.encrypt_archive()
 
     def assert_no_app(self):
@@ -187,7 +186,6 @@ class MacosAppTests(unittest.TestCase):
                     self.assertFalse(any(c[0] == "xcodebuild" and c[-1] == "test" for c, _ in self.calls))
 
     def test_archive_is_encrypted_and_round_trips(self):
-        os.environ[macos_app.PASSPHRASE] = PASS
         self.packaged()
         original = (self.private / macos_app.ARCHIVE).read_bytes()
         self.assertFalse((self.root / "may-macos-app").exists())
@@ -195,43 +193,101 @@ class MacosAppTests(unittest.TestCase):
         out = self.root / "may-macos-app"
         self.assertEqual([p.name for p in out.iterdir()], [macos_app.ENCRYPTED])
         encrypted = out / macos_app.ENCRYPTED
-        self.assertTrue(encrypted.read_bytes().startswith(b"Salted__"))
+        self.assertTrue(encrypted.read_bytes().startswith(macos_app.AGE_HEADER))
         self.assertNotIn(b"May.app", encrypted.read_bytes())
         self.assertFalse((self.private / macos_app.ARCHIVE).exists())
-        result = self.real_run(
-            ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-md", "sha256",
-             "-in", str(encrypted), "-pass", "env:" + macos_app.PASSPHRASE],
-            env={**os.environ, macos_app.PASSPHRASE: PASS}, capture_output=True, check=True)
+        identity = self.root / "identity.txt"
+        identity.write_text(self.identity)
+        identity.chmod(0o600)
+        result = self.real_run([self.age, "-d", "-i", str(identity), str(encrypted)],
+                               capture_output=True, check=True)
         self.assertEqual(result.stdout, original)
-        self.assertNotIn(PASS, self.output.getvalue())
-        self.assertNotIn(macos_app.PASSPHRASE, os.environ)
-        for cmd, env in self.calls:
-            self.assertNotIn(PASS, " ".join(cmd))
-            if cmd[0] != "openssl":
-                self.assertNotIn(macos_app.PASSPHRASE, env)
 
-    def test_missing_passphrase_fails_loudly_and_removes_package(self):
-        for value in (None, "", "   "):
+        other = self.real_run([self.keygen], capture_output=True, text=True, check=True).stdout
+        identity.write_text(other)
+        refused = self.real_run([self.age, "-d", "-i", str(identity), str(encrypted)], capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, b"")
+        encryption = [(cmd, env) for cmd, env in self.calls if cmd[0] == self.age]
+        self.assertEqual(len(encryption), 1)
+        cmd, env = encryption[0]
+        self.assertEqual(cmd[1:3], ["-r", self.recipient])
+        import store
+        self.assertFalse(set(env) & set(store.SECRET_NAMES))
+
+    def test_missing_or_invalid_public_key_fails_loudly_and_removes_package(self):
+        for value in (None, b"", b"   ", b"not-a-public-key", b"\xff", b"age1short"):
             with self.subTest(value=value):
+                self.recipient_file.write_text(self.recipient)
                 self.packaged()
                 out = self.root / "may-macos-app"
                 out.mkdir(exist_ok=True)
                 (out / "old").write_text("old")
-                if value is not None:
-                    os.environ[macos_app.PASSPHRASE] = value
+                if value is None:
+                    self.recipient_file.unlink()
                 else:
-                    os.environ.pop(macos_app.PASSPHRASE, None)
-                cli = self.real_run([sys.executable, "-I", "-S", "-B",
-                                     str(ROOT / "tools/may_release/macos_app.py"), "check-passphrase"],
-                                    env=dict(os.environ), capture_output=True, text=True)
-                self.assertNotEqual(cli.returncode, 0)
-                self.assertIn("::error::MAC_TEST_BUILD_PASSPHRASE is missing", cli.stderr)
-                self.assertEqual(self.encrypt(value), 1)
+                    self.recipient_file.write_bytes(value)
+                errors = io.StringIO()
+                with contextlib.redirect_stdout(errors):
+                    self.assertEqual(self.encrypt(), 1)
+                self.assertIn("::error::The Mac test build public key", errors.getvalue())
                 self.assert_no_app()
-        os.environ[macos_app.PASSPHRASE] = PASS
-        macos_app.check_passphrase()
-        self.assertNotIn(PASS, self.output.getvalue())
-        self.assertNotIn(macos_app.PASSPHRASE, os.environ)
+        self.recipient_file.write_text(self.recipient)
+        macos_app.check_recipient()
+
+    def test_linked_public_key_is_refused(self):
+        self.packaged()
+        other = self.root / "other.pub"
+        self.recipient_file.replace(other)
+        self.recipient_file.symlink_to(other)
+        self.assertEqual(self.encrypt(), 1)
+        self.assert_no_app()
+
+    def test_invalid_public_key_stops_before_building(self):
+        self.packaged()
+        self.assertEqual(self.encrypt(), 0)
+        self.reset_generator()
+        self.calls.clear()
+        self.recipient_file.unlink()
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            self.assertEqual(macos_app.execute("archive"), 1)
+        self.assertEqual(self.calls, [])
+        self.assertIn("public key is missing", errors.getvalue())
+        self.assert_no_app()
+
+    def test_build_and_encryption_refuse_secrets_in_environment(self):
+        for name in ("MAY_APP_READ_KEY", "MAY_DS_READ_KEY", "MAY_RENDERS_DECRYPT_KEY"):
+            for mode in ("test", "archive", "encrypt"):
+                with self.subTest(secret=name, mode=mode):
+                    if mode == "encrypt":
+                        self.packaged()
+                    self.calls.clear()
+                    errors = io.StringIO()
+                    with patch.dict(os.environ, {name: "test-only-secret"}), \
+                            contextlib.redirect_stdout(errors), contextlib.redirect_stderr(errors):
+                        result = self.encrypt() if mode == "encrypt" else macos_app.execute(mode)
+                    self.assertEqual(result, 1)
+                    self.assertEqual(self.calls, [])
+                    self.assertIn("secret for another release step", errors.getvalue())
+                    self.assertNotIn("test-only-secret", errors.getvalue())
+                    self.reset_generator()
+
+    def test_public_key_precheck_command(self):
+        cli = self.real_run([sys.executable, "-I", "-S", "-B",
+                             str(ROOT / "tools/may_release/macos_app.py"), "check-recipient"],
+                            env=dict(os.environ), capture_output=True, text=True)
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        self.assertIn("encryption public key is set", cli.stdout)
+
+        # Run the same command from a separate copy whose public key is absent.
+        copy = self.root / "copy"
+        shutil.copytree(ROOT / "tools/may_release", copy, ignore=shutil.ignore_patterns("__pycache__"))
+        (copy / "artifact_keys/may-mac-test.age.pub").unlink()
+        cli = self.real_run([sys.executable, "-I", "-S", "-B", str(copy / "macos_app.py"), "check-recipient"],
+                            env=dict(os.environ), capture_output=True, text=True)
+        self.assertNotEqual(cli.returncode, 0)
+        self.assertIn("::error::The Mac test build public key is missing", cli.stderr)
 
     def test_encryption_failure_leaves_nothing(self):
         self.packaged()
@@ -242,7 +298,7 @@ class MacosAppTests(unittest.TestCase):
     def test_invalid_encrypted_output_is_refused(self):
         self.packaged()
         def fake(cmd, **kw):
-            Path(cmd[cmd.index("-out") + 1]).write_bytes(b"not encrypted content")
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"not encrypted content")
             return subprocess.CompletedProcess(cmd, 0)
         with patch("subprocess.run", side_effect=fake):
             self.assertEqual(self.encrypt(), 1)
@@ -446,7 +502,7 @@ class MacosAppTests(unittest.TestCase):
                          for s in uploads for line in s.splitlines() if line.strip().startswith("path: ")]
                 expected = ["macos-errors.age"]
                 if mode == "archive":
-                    expected.insert(0, "May-mac-staging.zip.enc")
+                    expected.insert(0, "May-mac-staging.zip.age")
                 self.assertEqual(paths, expected)
                 self.assertLess(text.index("toolchain.py age"), text.index("prepare.py"))
                 seal = next(s for s in steps if "macos_errors.py seal" in s)
@@ -459,16 +515,16 @@ class MacosAppTests(unittest.TestCase):
                     self.assertNotIn("MAY_APP_PR_COMMENT_TOKEN", jobs[name])
                 self.assertIn("needs.native.result == 'failure'", jobs["post"])
                 self.assertIn("if: always()", steps[-1])
-                holders = [s for s in split(text) if "secrets.MAC_TEST_BUILD_PASSPHRASE" in s]
+                self.assertNotIn("PASSPHRASE", text)
+                encryption = [s for s in steps if "macos_app.py encrypt" in s or "toolchain.py age" in s
+                              or "macos_errors.py seal" in s or "tools/may_release/macos_app.py " in s]
+                for step in encryption:
+                    self.assertNotIn("secrets", step)
                 if mode == "archive":
-                    self.assertIn("macos_app.py check-passphrase", jobs["pull"])
+                    self.assertIn("macos_app.py check-recipient", jobs["pull"])
                     self.assertIn("retention-days: 3", uploads[0])
                     self.assertIn("steps.encrypt.outcome == 'success'", uploads[0])
-                    self.assertEqual(len(holders), 2)
-                    self.assertTrue(all("check-passphrase" in s or "macos_app.py encrypt" in s for s in holders))
                     self.assertLess(text.index("macos_app.py encrypt"), text.index(uploads[0]))
-                else:
-                    self.assertEqual(holders, [])
 
 
 if __name__ == "__main__":
