@@ -86,11 +86,95 @@ class GateTests(unittest.TestCase):
             "ds-compile": "may-ds-renders",
             "renders": "may-ios-renders",
             "device-tests": "may-device-tests",
+            "computer-image": "may-computer-image",
             ("ios", "production"): "may-ios-internal",
             ("ios", "playground"): "may-ios-playground-internal",
             ("android", "production"): "may-android-internal",
             ("android", "playground"): "may-android-playground-internal",
         })
+
+    def test_internal_builds_run_with_samuels_review_or_none(self):
+        # Samuel, 31 Dec: an internal test build needs no approval. The store environments and may-native-compile are
+        # admitted with Samuel as sole reviewer or with no reviewer; nothing else about their policy is relaxed.
+        self.assertEqual(gate.REVIEWER_OPTIONAL_ACTIONS, {"compile", "ios", "android"})
+        self.assertFalse(gate.REVIEWER_OPTIONAL_ACTIONS & gate.NO_REVIEWER_ACTIONS)
+        unreviewed = dict(self.environment, protection_rules=[])
+        gate.validate_reviewer_optional_environment(self.environment, self.policies, "12345", "another-maintainer")
+        gate.validate_reviewer_optional_environment(unreviewed, self.policies)
+        gate.validate_reviewer_optional_environment(
+            dict(self.environment, protection_rules=[{"type": "wait_timer", "wait_timer": 5}]), self.policies)
+        other = copy.deepcopy(self.environment)
+        other["protection_rules"][0]["reviewers"][0]["reviewer"]["id"] = 1
+        two = copy.deepcopy(self.environment)
+        two["protection_rules"][0]["reviewers"].append({"type": "User", "reviewer": {"id": 2, "login": "second"}})
+        prevented = copy.deepcopy(self.environment)
+        prevented["protection_rules"][0]["prevent_self_review"] = True
+        for name, candidate, policies, actor in (
+                ("another reviewer", other, self.policies, "12345"),
+                ("two reviewers", two, self.policies, "12345"),
+                ("two rules", dict(self.environment, protection_rules=self.environment["protection_rules"] * 2),
+                 self.policies, "12345"),
+                ("self-review prevented, Samuel dispatched", prevented, self.policies, "58840187"),
+                ("administrators bypass, reviewed", dict(self.environment, can_admins_bypass=True), self.policies, "12345"),
+                ("administrators bypass, unreviewed", dict(unreviewed, can_admins_bypass=True), self.policies, "12345"),
+                ("any branch, unreviewed", unreviewed, {"branch_policies": [{"name": "*"}]}, "12345"),
+                ("protected branches, unreviewed",
+                 dict(unreviewed, deployment_branch_policy={"protected_branches": True}), self.policies, "12345")):
+            with self.subTest(name=name), self.assertRaises(GateDenial):
+                gate.validate_reviewer_optional_environment(candidate, policies, actor, None)
+
+    def gate_main(self, action, environments, extra=()):
+        """Runs gate.main for a dispatch with the environments' metadata served from a dict; returns the GITHUB_OUTPUT
+        text and the environment names read."""
+        read = []
+
+        def get_json(path, token):
+            name = path.split("/")[1].split("?")[0]
+            if name not in environments:
+                raise GateDenial("Protected environment does not exist; it must never be auto-created")
+            read.append(name)
+            return self.policies if "deployment-branch-policies" in path else environments[name]
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = os.path.join(directory, "output")
+            Path(output).write_text("")
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_REF": MAIN, "GITHUB_EVENT_NAME": DISPATCH,
+                   "GH_TOKEN": "fixture-token", "GITHUB_OUTPUT": output, "GITHUB_ACTOR_ID": "12345",
+                   "GITHUB_TRIGGERING_ACTOR": "another-maintainer"}
+            argv = ["gate.py", "--action", action, "--source-sha", self.sha, *extra]
+            with patch.dict(os.environ, env, clear=True), patch("sys.argv", argv), \
+                    patch.object(gate, "get_json", get_json), patch("sys.stdout", io.StringIO()), \
+                    patch.object(gate, "artifact_recipient", lambda environment: "age1" + "q" * 58):
+                gate.main()
+            return Path(output).read_text(), sorted(set(read))
+
+    def test_store_dispatch_is_admitted_with_no_reviewer_on_either_environment(self):
+        unreviewed = dict(self.environment, protection_rules=[])
+        store = ("--build-number", "9", "--target", "playground", "--dry-run", "false", "--sign-only", "false")
+        for build, release in ((unreviewed, unreviewed), (self.environment, unreviewed),
+                               (unreviewed, self.environment), (self.environment, self.environment)):
+            output, read = self.gate_main("ios", {"may-native-compile": build, "may-ios-playground-internal": release},
+                                          store)
+            self.assertEqual(output, "environment=may-ios-playground-internal\nbuild_environment=may-native-compile\n")
+            self.assertEqual(read, ["may-ios-playground-internal", "may-native-compile"])
+        self.assertEqual(self.gate_main("compile", {"may-native-compile": unreviewed})[0],
+                         "environment=may-native-compile\nbuild_environment=may-native-compile\n")
+
+    def test_computer_image_has_its_own_environment_and_always_samuels_review(self):
+        # Its key can manage the staging computers' app, so it never runs where a build needs no approval.
+        self.assertEqual(validate_run(REPO, MAIN, DISPATCH, self.sha, "computer-image"), "may-computer-image")
+        self.assertNotIn("computer-image", gate.REVIEWER_OPTIONAL_ACTIONS | gate.NO_REVIEWER_ACTIONS)
+        output, read = self.gate_main("computer-image", {"may-computer-image": self.environment,
+                                                         "may-native-compile": self.environment})
+        self.assertEqual(output, "environment=may-computer-image\nbuild_environment=may-computer-image\n")
+        self.assertEqual(read, ["may-computer-image"])
+        unreviewed = dict(self.environment, protection_rules=[])
+        for environments in ({"may-computer-image": unreviewed, "may-native-compile": self.environment},
+                             {"may-native-compile": self.environment}):
+            with self.subTest(environments=sorted(environments)), self.assertRaises(GateDenial):
+                self.gate_main("computer-image", environments)
+        with self.assertRaises(GateDenial):
+            validate_run(REPO, MAIN, "schedule", self.sha, "computer-image")
 
     def test_prevented_self_review_by_sole_reviewer_is_denied(self):
         prevented = copy.deepcopy(self.environment)

@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   admission:
-    # The same admission and environment as the native compile (gate.py --action compile): may-app main commits only,
-    # and Samuel's review of may-native-compile before any secret.
+    # Its own environment, may-computer-image (gate.py --action computer-image): may-app main commits only, and Samuel's
+    # review before any secret. It never shares may-native-compile, which an internal build may use with no review.
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -33,7 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MAY_SOURCE_SHA: ${{ inputs.source_sha }}
-        run: python3 -I -S -B tools/may_release/gate.py --action compile --source-sha "$MAY_SOURCE_SHA"
+        run: python3 -I -S -B tools/may_release/gate.py --action computer-image --source-sha "$MAY_SOURCE_SHA"
   image:
     # Builds may-app's own computer image and pushes it to the staging registry. It starts, stops and changes no
     # machine: moving staging to the new tag is a separate step outside this repository.
@@ -52,7 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MAY_SOURCE_SHA: ${{ inputs.source_sha }}
-        run: python3 -I -S -B tools/may_release/gate.py --action compile --source-sha "$MAY_SOURCE_SHA"
+        run: python3 -I -S -B tools/may_release/gate.py --action computer-image --source-sha "$MAY_SOURCE_SHA"
       - name: Fetch exact private app quietly
         env:
           MAY_SOURCE_SHA: ${{ inputs.source_sha }}

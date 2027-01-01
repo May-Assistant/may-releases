@@ -933,7 +933,7 @@ def compile_workflow_problems(text):
 
 
 # May's staging computer image (computer-image.yml, computer_image.py). It holds a key that can also manage the staging
-# computers' app, in may-native-compile (Samuel's review), so the workflow is pinned: dispatch only, read-only, the gate
+# computers' app, in its own environment may-computer-image (always Samuel's review), so the workflow is pinned: dispatch only, read-only, the gate
 # twice, then fetch, build and push, each with exactly its own env entries, and an always-run cleanup. The push step
 # alone holds the registry key, no other workflow names it, and the build step holds no secret (it runs code from the
 # internet). The registry repository is a dispatch input that the workflow never uses in an expression: an env entry
@@ -942,11 +942,13 @@ COMPUTER_IMAGE = "computer-image.yml"
 COMPUTER_IMAGE_KEY = "MAY_FLY_COMPUTER_STAGING_TOKEN"
 COMPUTER_IMAGE_TOOL = "python3 -I -S -B tools/may_release/computer_image.py "
 COMPUTER_IMAGE_CLEANUP = 'rm -rf -- "$RUNNER_TEMP/may-source" "$RUNNER_TEMP/may-private"'
+GATE_COMPUTER_IMAGE = ('python3 -I -S -B tools/may_release/gate.py --action computer-image --source-sha '
+                       '"$MAY_SOURCE_SHA"')
 COMPUTER_IMAGE_SHA = ("MAY_SOURCE_SHA", "${{ inputs.source_sha }}")
 COMPUTER_IMAGE_GATE_ENV = [("GH_TOKEN", "${{ github.token }}"), COMPUTER_IMAGE_SHA]
 # The image job's steps after its checkout: name, command, env entries.
 COMPUTER_IMAGE_STEPS = [
-    ("Recheck protection after reviewer approval", GATE_COMPILE, COMPUTER_IMAGE_GATE_ENV),
+    ("Recheck protection after reviewer approval", GATE_COMPUTER_IMAGE, COMPUTER_IMAGE_GATE_ENV),
     ("Fetch exact private app quietly", COMPUTER_IMAGE_TOOL + 'fetch --source-sha "$MAY_SOURCE_SHA"',
      [COMPUTER_IMAGE_SHA, ("MAY_APP_READ_KEY", "${{ secrets.MAY_APP_READ_KEY }}")]),
     ("Build the image with no credential", COMPUTER_IMAGE_TOOL + 'build --source-sha "$MAY_SOURCE_SHA"',
@@ -976,7 +978,7 @@ def computer_image_workflow_problems(text):
         found.append(name + "jobs are not exactly admission, then image in the environment admission chose")
     admission_header, admission = job_steps(text, "admission")
     if re.findall(r"(?m)^    ([\w-]+):", admission_header) != ["runs-on", "permissions", "outputs"] or len(admission) != 2 or \
-            uses_in(admission[0][1]) != [CHECKOUT] or run_commands(admission[1][1]) != [GATE_COMPILE] or \
+            uses_in(admission[0][1]) != [CHECKOUT] or run_commands(admission[1][1]) != [GATE_COMPUTER_IMAGE] or \
             env_entries("      - " + admission[1][1]) != COMPUTER_IMAGE_GATE_ENV:
         found.append(name + "admission is not exactly the checkout and the gate")
     expected = [step[0] for step in COMPUTER_IMAGE_STEPS]
@@ -4094,6 +4096,10 @@ def control_problems(root):
         found.append("gate.py: NO_REVIEWER_ACTIONS is not exactly {\"compile-pr\", \"ds-compile\", \"renders\", "
                      "\"device-tests\"}: only the two compile-only lanes, the iOS renders and the device tests may run "
                      "without Samuel's review")
+    if assigned_literal(root / "tools/may_release/gate.py", "REVIEWER_OPTIONAL_ACTIONS") != {"compile", "ios", "android"}:
+        found.append("gate.py: REVIEWER_OPTIONAL_ACTIONS is not exactly {\"compile\", \"ios\", \"android\"}: only the "
+                     "internal store uploads and their build may run with or without Samuel's review; the computer "
+                     "image always needs it")
     flows = root / ".github/workflows"
     check = (flows / "control-check.yml").read_text()
     compile_workflow = (flows / "native-compile-draft.yml").read_text()

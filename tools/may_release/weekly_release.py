@@ -1,6 +1,7 @@
 """May's weekly store release (weekly-release.yml; 30 Oct): once a week, cut May Playground from
-may-app main and dispatch store-release-draft.yml for iOS, then Android, one at a time. The environment's approval is
-unchanged: a required reviewer still approves each run, so the schedule only starts what a person would have dispatched.
+may-app main and dispatch store-release-draft.yml for iOS, then Android, one at a time. It changes no approval: each
+run is admitted as one dispatched by hand, and waits for a required reviewer only while its environments have one
+(gate.REVIEWER_OPTIONAL_ACTIONS; Samuel, 31 Dec). With none, the week's cut uploads to internal testers unattended.
 
 It fires every hour on Thursday and Friday (UTC) and decides afresh each time, with no state of its own: a job that
 waited for the approval would die at GitHub's six hours, and store-release-draft.yml's own runs (their run-name carries

@@ -1,7 +1,7 @@
 name: May weekly release on a schedule (dispatches store-release-draft.yml for May Playground, iOS then Android)
 on:
   # Every hour on Thursday and Friday (UTC), and by hand: weekly_release.py dispatches store-release-draft.yml for this
-  # week's cut, iOS first and Android once iOS has succeeded, each still waiting for its approval.
+  # week's cut, iOS first and Android once iOS has succeeded, each waiting for an approval only if its environments need one.
   schedule:
     - cron: "7 * * * 4,5"
   workflow_dispatch:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   admission:
     # Chooses whether this week's May Playground cut is dispatched next, nothing else: the dispatched
-    # store-release-draft.yml admits and checks it again, and still waits for its required reviewer's approval. Admission has
+    # store-release-draft.yml admits and checks it again, and waits for its environments' reviewer if any. Admission has
     # no environment, so a missing one is denied on its 404 and never auto-created; it checks the run (schedule or
     # dispatch, main only) and may-native-compile-pr's policy. pick holds two credentials, never in the same step:
     # GITHUB_TOKEN (actions: write, used for one dispatch alone) in runs and dispatch, MAY_APP_PR_READ_TOKEN in pick

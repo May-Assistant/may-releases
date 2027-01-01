@@ -13,6 +13,16 @@ signs and uploads in the target's store environment, so admission checks both.
 It also denies while the target's committed artifact public key is still a
 placeholder.
 
+Samuel's review of an internal build (Samuel, 31 Dec): the store environments and may-native-compile may have
+Samuel as their sole required reviewer or no required reviewer at all (REVIEWER_OPTIONAL_ACTIONS,
+validate_reviewer_optional_environment), so an internal test build can go from dispatch to testers with no approval.
+That is acceptable only because every path here ends at internal testing (see below); anything else in an
+environment's policy is still denied. The settings decide which: no change here turns the review on or off.
+
+May's staging computer image (action computer-image, computer-image.yml) builds in its own environment,
+may-computer-image, which always requires Samuel's review (validate_environment): it holds a key that can also manage
+the staging computers' app, so it shares no environment with a build that needs no approval.
+
 Self-review: the gate denies only when self-review is prevented and the sole
 reviewer dispatched (the run could never be approved). With it off, Samuel may
 dispatch and approve his own run. That is acceptable only because every path in
@@ -101,6 +111,7 @@ ENVIRONMENTS = {
     "ds-compile": "may-ds-renders",
     "renders": "may-ios-renders",
     "device-tests": "may-device-tests",
+    "computer-image": "may-computer-image",
     ("ios", "production"): "may-ios-internal",
     ("ios", "playground"): "may-ios-playground-internal",
     ("android", "production"): "may-android-internal",
@@ -122,12 +133,17 @@ ARTIFACT_KEYS = Path(__file__).resolve().parent / "artifact_keys"
 # Playground on an emulator against staging, nightly, so nothing can wait for a review). static_check.py pins this to
 # exactly these four: no signing, store or release action may join it.
 NO_REVIEWER_ACTIONS = {"compile-pr", "ds-compile", "renders", "device-tests"}
+# Actions whose environments may have Samuel as their sole required reviewer or none (Samuel, 31 Dec: internal test
+# builds need no approval): the store uploads, which end at the Play internal track or internal TestFlight, and the
+# compile in may-native-compile, where every store run builds. static_check.py pins this to exactly these three, so
+# the computer image (its key can manage the staging computers' app) can never join it.
+REVIEWER_OPTIONAL_ACTIONS = {"compile", "ios", "android"}
 # Actions that take a pull request number (and, with --check-pull, read that pull request).
 PULL_ACTIONS = ("compile-pr", "ds-compile")
 # Actions that may name a pull request (the renders of a may-app pull request head, or of a main commit without one).
 OPTIONAL_PULL_ACTIONS = ("renders",)
 # Actions that build in their own environment alone, with no store or may-native-compile environment.
-OWN_ENVIRONMENT_ACTIONS = ("compile", "compile-pr", "ds-compile", "renders", "device-tests")
+OWN_ENVIRONMENT_ACTIONS = ("compile", "compile-pr", "ds-compile", "renders", "device-tests", "computer-image")
 # The one action a schedule may start (device-tests.yml's nightly run), and then on may-app main's head ("main").
 SCHEDULED_ACTIONS = ("device-tests",)
 # Coordinator, 3 Nov: no device test starts between 10:00 and 11:30 UTC (QUIET_WINDOW, minutes after midnight). GitHub
@@ -321,6 +337,15 @@ def validate_no_reviewer_environment(data, policies):
         raise GateDenial("A compile-only environment must have no required reviewer (Samuel's decision)")
 
 
+def validate_reviewer_optional_environment(data, policies, dispatcher_id=None, dispatcher_login=None):
+    """An environment of REVIEWER_OPTIONAL_ACTIONS: administrator bypass off and branch policy exactly main, with
+    either no required-reviewer rule or exactly validate_environment's (Samuel alone). Any other rule is denied."""
+    if any(r.get("type") == "required_reviewers" for r in data.get("protection_rules", [])):
+        validate_environment(data, policies, dispatcher_id, dispatcher_login)
+    else:
+        validate_no_reviewer_environment(data, policies)
+
+
 def login_or_unknown(value):
     """A GitHub login for the public admission line, or "unknown": never any other text."""
     return value if isinstance(value, str) and LOGIN.fullmatch(value) else "unknown"
@@ -366,8 +391,8 @@ def get_app_pull(number, token, repo=APP_REPO):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--action", choices=("compile", "compile-pr", "ds-compile", "renders", "device-tests", "ios",
-                                             "android"), required=True)
+    parser.add_argument("--action", choices=("compile", "compile-pr", "ds-compile", "renders", "device-tests",
+                                             "computer-image", "ios", "android"), required=True)
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--build-number")
     parser.add_argument("--target", choices=("production", "playground"), default="production")
@@ -397,10 +422,9 @@ def main():
     validate_window(args.action, os.environ.get("GITHUB_EVENT_NAME"))
     validate_dry_run(args.action, args.dry_run, args.target)
     validate_sign_only(args.action, args.sign_only, args.dry_run, args.target)
-    # A pull-request compile, the renders and the device tests build in their own environment alone, never
-    # may-native-compile (whose required reviewer would deny a no-reviewer action) or a store one.
-    build_env = env if args.action in PULL_ACTIONS + OPTIONAL_PULL_ACTIONS + ("device-tests",) else \
-        ENVIRONMENTS["compile"]
+    # A pull-request compile, the renders, the device tests and the computer image build in their own environment
+    # alone, never may-native-compile (whose policy is not theirs) or a store one.
+    build_env = env if args.action in OWN_ENVIRONMENT_ACTIONS else ENVIRONMENTS["compile"]
     if args.action not in OWN_ENVIRONMENT_ACTIONS and artifact_recipient(env) is None:
         raise GateDenial("Artifact encryption public key for this target is still a placeholder; "
                          "the setup lane must commit it first")
@@ -437,10 +461,13 @@ def main():
     for name in sorted({env, build_env}):
         base = f"environments/{name}"
         data, policies = get_json(base, token), get_json(base + "/deployment-branch-policies?per_page=100", token)
+        dispatcher = (os.environ.get("GITHUB_ACTOR_ID"), os.environ.get("GITHUB_TRIGGERING_ACTOR"))
         if args.action in NO_REVIEWER_ACTIONS:
             validate_no_reviewer_environment(data, policies)
+        elif args.action in REVIEWER_OPTIONAL_ACTIONS:
+            validate_reviewer_optional_environment(data, policies, *dispatcher)
         else:
-            validate_environment(data, policies, os.environ.get("GITHUB_ACTOR_ID"), os.environ.get("GITHUB_TRIGGERING_ACTOR"))
+            validate_environment(data, policies, *dispatcher)
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as stream:
