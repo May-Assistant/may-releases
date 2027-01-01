@@ -460,6 +460,14 @@ class PullRequestWorkflowShapeTests(unittest.TestCase):
         path.write_text(text.replace('NO_REVIEWER_ACTIONS = {"compile-pr", "ds-compile", "renders", "device-tests"}',
                                      'NO_REVIEWER_ACTIONS = {"compile-pr", "ds-compile", "renders", "device-tests", "ios"}', 1))
         self.assertTrue(any("NO_REVIEWER_ACTIONS is not exactly" in p for p in static_check.problems(self.root)))
+        path.write_text(text)
+        self.assertFalse(any("ACTIONS is not exactly" in p for p in static_check.problems(self.root)))
+        # Nor may the computer image (its key can manage the staging computers' app) join the actions that Samuel's
+        # review is optional for.
+        optional = 'REVIEWER_OPTIONAL_ACTIONS = {"compile", "ios", "android"}'
+        self.assertIn(optional, text)
+        path.write_text(text.replace(optional, optional[:-1] + ', "computer-image"}', 1))
+        self.assertTrue(any("REVIEWER_OPTIONAL_ACTIONS is not exactly" in p for p in static_check.problems(self.root)))
 
 
 if __name__ == "__main__":

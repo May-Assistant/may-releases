@@ -79,10 +79,16 @@ The store environments' copies of `MAY_APP_READ_KEY` and `MAY_DS_READ_KEY` are n
 Every environment needs:
 
 - a main-only custom deployment branch policy;
-- Samuel (GitHub ID `58840187`) as the **sole** required reviewer;
-- administrator bypass disabled.
+- administrator bypass disabled;
+- either Samuel (GitHub ID `58840187`) as the **sole** required reviewer, or no required reviewer at all.
 
-A no-secret admission job checks both environments a run will use before any secret becomes available, and each protected job rechecks its own after review. Each store run therefore needs **two approvals**: the build environment, then the store environment.
+**Samuel's review of an internal build is optional** (Samuel, 31 Dec: internal test builds need no approval). The gate admits the four store environments and `may-native-compile` with Samuel as sole reviewer or with none (`gate.REVIEWER_OPTIONAL_ACTIONS`, `validate_reviewer_optional_environment`); the repository's settings decide which, and no change here turns the review on or off. Any other reviewer rule, administrator bypass or branch is still denied.
+
+- **With the reviewer in place**, a store run needs two approvals: the build environment, then the store environment.
+- **With the reviewer removed from both**, a store run goes from dispatch to the internal testers with none. So does the [weekly release](#weekly-may-playground-release), and anyone with write access here can start one. Each still ends at internal testing only (below).
+- **Always reviewed:** `may-computer-image` (the [computer image](#computer-image-for-staging)), whose key can manage the staging computers' app. The gate denies it without Samuel as sole reviewer.
+
+A no-secret admission job checks both environments a run will use before any secret becomes available, and each protected job rechecks its own.
 
 **Environments are never auto-created.** A job's `environment:` key would create a missing environment with no protection. The admission job runs first and denies on the API's 404, so create each environment by hand before any dispatch.
 
@@ -92,9 +98,9 @@ A no-secret admission job checks both environments a run will use before any sec
 
 Before the first production or public-beta release:
 
-1. Turn **Prevent self-review on** in every environment involved.
+1. Put the required reviewer back on every environment involved, if it was removed, and turn **Prevent self-review on**.
 2. Add a **second required reviewer**.
-3. Update `gate.py` (`OWNER_ID` sole-reviewer rule and self-review handling) and its tests in the same reviewed change that adds any non-internal track.
+3. Update `gate.py` (`REVIEWER_OPTIONAL_ACTIONS`, the `OWNER_ID` sole-reviewer rule and self-review handling) and its tests in the same reviewed change that adds any non-internal track.
 4. Leave the new target out of `INTERNAL_TARGETS` in `store.py`. Anything not listed there is non-internal, so its iOS and Android design-system pins must match.
 
 The current code must not be extended to a non-internal track without these.
@@ -467,7 +473,7 @@ In the Actions UI, choose **May protected store release (stage 4, Android intern
 
 ### Weekly May Playground release
 
-[`weekly-release.yml`](.github/workflows/weekly-release.yml) dispatches this workflow once a week for May Playground: iOS first, then Android once iOS succeeded. It does not replace the approval: each run it starts still waits in `may-store-release` for a required reviewer, as a run dispatched by hand does.
+[`weekly-release.yml`](.github/workflows/weekly-release.yml) dispatches this workflow once a week for May Playground: iOS first, then Android once iOS succeeded. It changes no approval: each run it starts is admitted exactly as one dispatched by hand. While the environments keep their required reviewer, the run waits for it, and a waiting run holds back every later store run (one at a time, `may-store-release`). Once the reviewer is removed from `may-native-compile` and the Playground store environments, the week's cut uploads to internal TestFlight and then to the Play internal track with nobody approving it.
 
 - **When and what.** It fires at minute 7 of every hour on Thursday and Friday (UTC), and can be dispatched by hand with no input. The cut is may-app `main` at Thursday 15:07 UTC: the merge commit of the last pull request merged into `main` at or before then. Later merges wait for next week, so the hourly firings never make a second build in a week. Only firings from the cut to Friday 23:07 UTC dispatch anything, and none between 10:00 and 11:30 UTC, so a release never overlaps the device-test window.
 - **Stateless.** Each firing decides again from `store-release-draft.yml`'s own run names, which carry the platform, build number and (from this change) the source SHA. A store run that is queued, waiting for approval or running: nothing is sent. No iOS run for the cut: iOS is sent. iOS succeeded and Android has no run for the cut: Android is sent. iOS failed or was cancelled: nothing more is sent, and the log says so. A cut already built (main unchanged since last week) is never sent again.
@@ -515,7 +521,7 @@ gh workflow run native-compile-draft.yml -f platform=ios -f source_sha=<reviewed
 gh workflow run computer-image.yml -f source_sha=<reviewed may-app main SHA> -f repository_name=<registry repository> --repo May-Assistant/may-releases --ref main
 ```
 
-- **Environment:** `may-native-compile`, with the same admission and Samuel's review as the native compile. It adds one secret there, `MAY_FLY_COMPUTER_STAGING_TOKEN`: a deploy token for the staging computers' app alone, with an expiry. That token can also manage the app's machines, so only the push step holds it, and no other workflow may name it (`computer_image_key_problems`).
+- **Environment:** its own, `may-computer-image` (`gate.py --action computer-image`): main only, administrator bypass off, and Samuel as the sole required reviewer, always. It is not `may-native-compile`, which an internal build may use with no review. It holds two secrets: `MAY_APP_READ_KEY` (a read-only deploy key for may-app) and `MAY_FLY_COMPUTER_STAGING_TOKEN`, a deploy token for the staging computers' app alone, with an expiry. Admission denies until the environment exists. Once it does, delete `MAY_FLY_COMPUTER_STAGING_TOKEN` from `may-native-compile`, before that environment's reviewer is removed. That token can also manage the app's machines, so only the push step holds it, and no other workflow may name it (`computer_image_key_problems`).
 - **Steps** (`computer_image.py`): `fetch` holds the may-app read key alone and requires the commit to be in main's history. `build` holds no secret and runs may-app's own `computer-vm/build.sh` without `--push`. `push` holds the registry key alone, gives it to `docker login` on stdin, and keeps the login in a folder that it removes when it ends.
 - **What it reports:** the image's tag (version and commit) and digest, or one fixed line for what failed. Build and push output stays on the runner, which is deleted with it.
 - **The registry repository** is a dispatch input read from the event file. The workflow never puts it in an expression, because an `env:` entry is printed in this public log.
@@ -1025,8 +1031,8 @@ Its verdict is "smoke-pass" or "fail" ("Maestro did not drive the app" when the 
 - the environment exists (a 404 denies; it is never auto-created);
 - **administrator bypass is off** (`can_admins_bypass: false`);
 - a **custom** deployment branch policy (not "protected branches") with exactly one rule, `main`;
-- exactly **one required-reviewer rule**, whose **sole** reviewer is Samuel (user ID `58840187`);
-- the self-review setting is readable, and it is not the deadlock case: the gate denies only when *Prevent self-review* is **on and** the sole reviewer (Samuel) dispatched the run, because that run could never be approved. **In practice it must be off**, because Samuel dispatches and approves his own runs. That is Samuel's decision for internal builds only (see [Self-review](#environments-and-protection));
+- exactly **one required-reviewer rule**, whose **sole** reviewer is Samuel (user ID `58840187`), or, for the store environments and `may-native-compile` only, no required-reviewer rule (the computer image's `may-computer-image` always needs the rule);
+- where there is a reviewer rule, the self-review setting is readable, and it is not the deadlock case: the gate denies only when *Prevent self-review* is **on and** the sole reviewer (Samuel) dispatched the run, because that run could never be approved. **In practice it must be off**, because Samuel dispatches and approves his own runs. That is Samuel's decision for internal builds only (see [Self-review](#environments-and-protection));
 - in stage 4, a dispatch with `dry_run: false` is May or May Playground, to the Play internal track or internal TestFlight, and one with `sign_only: true` is May production Android with `dry_run: true` and a committed Console-upload key (admission only; see [Dry run](#dry-run));
 - the build number is at least the app's floor (May production: 3);
 - the target's **artifact public key is committed** and well-formed: `tools/may_release/artifact_keys/may-android-internal.age.pub` (`age1kpcl…skyd7vg`) for May production, `may-android-playground-internal.age.pub` (`age1cv26…sex4n5j`) for Playground, both committed 2026-10-13. A placeholder or malformed key denies before any request. Its private half is that environment's `MAY_ARTIFACT_DECRYPT_KEY`, which `handoff.py open` checks against it.
